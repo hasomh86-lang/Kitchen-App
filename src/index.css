@@ -162,6 +162,8 @@ body {
 .input:focus { outline: none; border-color: var(--t-accent); }
 .input::placeholder { color: var(--t-fg-3); }
 textarea.input { min-height: 5.5rem; resize: vertical; }
+/* Compact inputs for dense rows (the portions table, the header's menu picker). .input is un-layered, so utilities cannot shrink it. */
+.input.cell { height: 2.25rem; padding: 0.3rem 0.5rem; font-size: 0.85rem; border-radius: 0.6rem; }
 
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {

@@ -50,7 +50,8 @@ OCI network: `artisan-vcn`, ingress 22/80/443. Do not touch `miyar-server` / `mi
 ```bash
 npm install
 npm run dev                 # web :5173 + worker :8787 (Cloudflare runtime, needs wrangler + local D1)
-npm run typecheck           # tsc for web + worker
+npm run typecheck           # tsc for web + worker + tests
+npm test                    # API tests on the production storage shims + client logic (node:test, no wrangler)
 npm run build               # web → dist/
 npm run build:server        # server/main.ts → release/server.mjs
 npm run release             # build + build:server + assemble release/ (dist, migrations, deploy)
@@ -75,12 +76,28 @@ Always commit source to `v2` first. Verify after deploy: `curl https://84-8-112-
 
 ## API map (all under `/api`, JSON, cookie auth; mutations need `Origin` header = site origin)
 - `auth`: `POST /setup` (first admin), `POST /login`, `POST /logout`, `GET /me`, `POST /change-password`
-- `public`: `GET /menu/:slug` (needs `x-device-token` unless menu is open), `/gate`, `/version`
+- `public`: `GET /menu/:slug` (needs `x-device-token` unless menu is open; the bundle carries `levels` and each dish's `portions`), `/gate`, `/version`
 - `admin`: clients, menus (`PATCH /menus/:id` with `settings`), users, `menus/:menuId/devices`, audit
-- `catalog`: `GET /menus/:id/catalog`, categories CRUD + reorder, dishes CRUD + reorder, `POST /menus/:id/import` (bulk, `replace` flag)
-- `orders`: `POST /menus/:id/orders`, `PATCH /orders/:id`, `POST /orders/:id/transition` (`{to}`; rules in `shared/types.ts`)
+- `catalog`: `GET /menus/:id/catalog` (`{categories, dishes, levels}`), categories CRUD + reorder, dishes CRUD + reorder (a dish is saved with its `portions`), portion levels (`POST /menus/:id/levels`, `PATCH`/`DELETE /levels/:id`, `POST /menus/:id/levels/reorder`), `POST /menus/:id/import` (bulk `{categories, dishes, levels}`; merges by id, `replace` clears the menu first)
+- `orders`: `POST /menus/:id/orders`, `PATCH /orders/:id`, `POST /orders/:id/transition` (`{to}`; rules in `shared/types.ts`). A line is `{dishId, quantity, notes, portionId?}`; the server stamps `portionLabel`.
 - `images`: `POST /` (multipart `file`), `POST /data-url` (base64), `POST /from-url` (admin, https only, ≤8 MB), `DELETE /:id`; public delivery `GET /img/:id` (immutable cache)
 - `ai`: Gemini helpers (describe/translate/hero/angles) — only active if `GEMINI_API_KEY` set; keep it unset unless Hussam asks.
+
+## Portions (first slice of the display product, 2026-12)
+One dish, several portions (350 / 400 / 500 kcal, or small / medium / large), instead of one copy of the dish per calorie level.
+- **Data**: `migrations/0002_portions.sql`. `portion_levels` belong to a menu and are shared by its dishes; `dish_portions` hold each
+  portion's nutrition, ingredients and sides (`[{name:{en,ar}, amount, unit: g|ml|pc}]`). A portion is on a level (`levelId`) or has
+  a name of its own (`label`). Limits: 12 portions per dish, 24 levels per menu. No prices yet.
+- **Rules**: a dish with portions is read through its first portion (the menu's level order), and the server mirrors that portion into
+  the dish's own nutrition / ingredients columns, so search, cards and old cached menus keep working. On a dish write, `portions`
+  absent = untouched, a list (even `[]`) = replace all; a portion keeps its id only if it already belongs to that dish. Deleting a
+  level keeps every dish's portion, under the level's name.
+- **Guest**: picks a level once and the whole menu shows that portion (remembered per device, `localStorage ak.level.<slug>`); dishes
+  not offered at that level drop out, dishes without portions always show. The dish sheet lets them look at the other portions.
+- **Code**: types and helpers in `shared/types.ts`; client logic in `src/lib/portions.ts` (pure, covered by `npm test`); admin grid and
+  levels manager in `src/pages/staff/Portions.tsx`; guest picker in `src/pages/public/controls.tsx`.
+- **Next for the display product**: tablet display mode (idle return that also clears the chosen portion, landscape, offline
+  hardening), prices and currency, QR per place, device status, image variants.
 
 ## Photo standardisation pipeline (done once by hand on 2026-10-24; to be built into the admin)
 Per photo: Magnific **Precision** upscale 4x (`mode: ultra-sublime`, sharpness 8, grain 4 — zero creativity)
@@ -103,7 +120,7 @@ on upload (with before/after preview and undo), using a `MAGNIFIC_API_KEY` env v
 5. Delete branch `tmp-import`; set Supabase bucket `menu-images` back to private (then cancel Supabase/Replit).
 
 ## Conventions
-- Small, reviewable commits on `v2`; message in English, imperative mood.
+- Small, reviewable commits on `v2`; message in English, imperative mood. `npm run typecheck` and `npm test` pass before a commit.
 - Server-side validation lives in `worker/lib/validate.ts`; every write is audited (`audit()` in `worker/lib/db.ts`).
 - Optimistic concurrency on dish edits via `expectedUpdatedAt`.
 - Never commit `.dev.vars`, `import-work/`, `release/`, `dist/` (already in `.gitignore`).

@@ -63,7 +63,7 @@ export function StaffShell({ children, title, actions }: { children: ReactNode; 
           {menus.length > 0 && (
             <label className="flex items-center gap-2 text-xs text-fg-3">
               <span className="hidden sm:inline">{t('nav.workingMenu')}</span>
-              <select value={menu?.id ?? ''} onChange={(e) => setMenuId(e.target.value)} className="input h-9 w-auto max-w-[11rem] py-0 text-xs">
+              <select value={menu?.id ?? ''} onChange={(e) => setMenuId(e.target.value)} className="input cell w-auto max-w-[11rem]">
                 {menus.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
             </label>

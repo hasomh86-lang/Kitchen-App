@@ -10,9 +10,9 @@ A private-kitchen menu platform rebuilt from scratch: bilingual (Arabic / Englis
 
 | Area | What it does |
 |---|---|
-| **Public menu** `/m/<slug>` | Device-gated (or open) catalog. Categories → dishes → full dish sheet (photo gallery, nutrition, 8 core components, ingredients with grams, sides, tags, "pairs well with"). Arabic/English toggle with full RTL. Per-category disclaimer popup. Works offline on iPads (cached menu + photos). Four themes. |
-| **Admin** `/admin` | Dashboard, dishes (grid/list, drag-reorder, bilingual editor, photo upload with auto-resize, AI tools), categories, appearance (theme, texts, logo), devices (access codes), menus & clients, team & roles, audit log. |
-| **Butler** `/butler` | Create orders for guests, send to kitchen, drive delivery → completion. Live board, polls every 5 s. |
+| **Public menu** `/m/<slug>` | Device-gated (or open) catalog. Categories → dishes → full dish sheet (photo gallery, nutrition, 8 core components, ingredients with grams, sides, tags, "pairs well with"). Arabic/English toggle with full RTL. Per-category disclaimer popup. Works offline on iPads (cached menu + photos). Four themes. A dish can come in several portions (350 / 400 / 500 kcal, or small / medium / large): the guest picks a level once and the whole menu shows that portion. |
+| **Admin** `/admin` | Dashboard, dishes (grid/list, drag-reorder, bilingual editor, portions edited side by side in one grid, photo upload with auto-resize, AI tools), the menu's portion levels, categories, appearance (theme, texts, logo), devices (access codes), menus & clients, team & roles, audit log. |
+| **Butler** `/butler` | Create orders for guests (each line names the dish and its portion), send to kitchen, drive delivery → completion. Live board, polls every 5 s. |
 | **Chef** `/chef` | Kitchen queue: start preparing, mark ready, reject. Big-type cards for a wall tablet. |
 | **API** | Hono on a Cloudflare Worker. D1 (SQLite) + R2 (photos). Sessions in HttpOnly cookies, PBKDF2 passwords, CSRF guard, per-menu role scoping, optimistic concurrency on edits, status-transition rules enforced server-side. |
 | **AI (optional)** | Gemini: bilingual copy + nutrition estimate from a photo, translate missing language, white-background hero shot, 3 alternate angles, generate a photo from text. Needs `GEMINI_API_KEY`. |
@@ -44,6 +44,8 @@ Open http://localhost:5173/setup to create the first administrator, then:
 - http://localhost:5173/admin — console
 
 `npm run build && npx wrangler dev` serves the production build on :8787.
+
+`npm run typecheck` and `npm test` check the code; the tests run the API on the same SQLite layer production uses, with no extra setup.
 
 ## Deploy to Cloudflare (free)
 
@@ -116,6 +118,7 @@ public/           service worker, manifest, icons
 - **ما تضيع بيانات**: كل حفظ يتأكد من السيرفر قبل ما يظهر لك، وفي حماية لو شخصين عدّلوا نفس الطبق.
 - **يشتغل بدون إنترنت**: الآيباد يحفظ آخر نسخة من المنيو والصور ويعرضها لو انقطع النت.
 - **لغتين**: كل اسم ووصف ومكوّن له خانة عربي وخانة إنجليزي، والضيف يبدّل بزر واحد.
+- **حصص**: الطبق الواحد ينقدّم بأكثر من حصة (350 / 400 / 500 سعرة، أو صغير / وسط / كبير) بدل ما تكرّره، وكل حصة لها قيمها ومكوناتها. الضيف يختار مستواه مرة وحدة والمنيو كله يمشي عليه.
 - **AI اختياري**: ترجمة الناقص، كتابة الوصف وتقدير السعرات من الصورة، صورة "هيرو" بخلفية بيضاء، وثلاث زوايا للطبق.
 - **صفر اشتراكات**: الحد المجاني في Cloudflare أكبر بكثير من استهلاك مطبخ خاص.
 

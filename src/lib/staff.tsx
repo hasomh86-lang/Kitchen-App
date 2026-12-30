@@ -1,7 +1,7 @@
 // Staff-side data layer: working menu selection + react-query hooks.
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Category, Client, Device, Dish, Menu, Order, User } from '@shared/types';
+import type { Category, Client, Device, Dish, Menu, Order, PortionLevel, User } from '@shared/types';
 import { api } from './api';
 import { useAuth } from './auth';
 
@@ -35,7 +35,7 @@ export function useWorkingMenu() {
 export function useCatalog(menuId: string | undefined) {
   return useQuery({
     queryKey: ['catalog', menuId],
-    queryFn: () => api.get<{ categories: Category[]; dishes: Dish[] }>(`/api/catalog/menus/${menuId}/catalog`),
+    queryFn: () => api.get<{ categories: Category[]; dishes: Dish[]; levels: PortionLevel[] }>(`/api/catalog/menus/${menuId}/catalog`),
     enabled: !!menuId,
     staleTime: 15_000,
   });

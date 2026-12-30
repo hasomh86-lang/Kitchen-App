@@ -1,23 +1,31 @@
 import { useEffect, useState } from 'react';
-import type { Dish } from '@shared/types';
+import type { PortionLevel } from '@shared/types';
+import { portionLabel } from '@shared/types';
 import { useI18n } from '@/lib/i18n';
+import type { MenuDish } from '@/lib/portions';
 import { cx } from '@/components/ui';
-import { CoreRow, Img, ItemList, NutritionRow, SuitableChips, Tags } from './parts';
+import { CoreRow, Img, ItemList, NutritionRow, SuitableChips, Tags, portionRows, textRows } from './parts';
 
-export function DishDetail({ dish, all, onClose, onPick, showNutrition, showCore }: {
-  dish: Dish; all: Dish[]; onClose: () => void; onPick: (d: Dish) => void; showNutrition: boolean; showCore: boolean;
+export function DishDetail({ dish, all, levels, onClose, onPick, showNutrition, showCore }: {
+  dish: MenuDish; all: MenuDish[]; levels: PortionLevel[]; onClose: () => void; onPick: (d: MenuDish) => void; showNutrition: boolean; showCore: boolean;
 }) {
-  const { l, t } = useI18n();
+  const { l, t, lang } = useI18n();
   const images = [dish.image, ...dish.angleImages].filter(Boolean) as string[];
   const [idx, setIdx] = useState(0);
-  useEffect(() => setIdx(0), [dish.id]);
+  // Opens on the portion the menu was showing; the guest can look at the others from here.
+  const [portionId, setPortionId] = useState<string | null>(dish.shown?.id ?? null);
+  useEffect(() => { setIdx(0); setPortionId(dish.shown?.id ?? null); }, [dish.id]);
+  const portion = dish.portions.find((p) => p.id === portionId) ?? dish.shown;
+  const nutrition = portion?.nutrition ?? dish.nutrition;
+  const ingredients = portion ? portionRows(portion.ingredients, lang) : textRows(dish.ingredients, lang);
+  const sides = portion ? portionRows(portion.sideDishes, lang) : textRows(dish.sideDishes, lang);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     document.body.style.overflow = 'hidden';
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = ''; };
   }, [onClose]);
-  const recs = dish.recommendedDishIds.map((id) => all.find((d) => d.id === id)).filter(Boolean) as Dish[];
+  const recs = dish.recommendedDishIds.map((id) => all.find((d) => d.id === id)).filter(Boolean) as MenuDish[];
   const extra = l(dish.extraInfo);
 
   return (
@@ -46,10 +54,27 @@ export function DishDetail({ dish, all, onClose, onPick, showNutrition, showCore
           {l(dish.description) && <p className="mt-3 text-[15px] leading-relaxed text-fg-2">{l(dish.description)}</p>}
           <div className="mt-4"><SuitableChips dish={dish} /></div>
 
+          {dish.portions.length > 0 && (
+            <section className="mt-7">
+              <div className="rule mb-3 text-[10px] uppercase tracking-[0.22em]"><span>{t('menu.portion')}</span></div>
+              <div role="radiogroup" aria-label={t('menu.portion')} className="flex flex-wrap justify-center gap-2">
+                {dish.portions.map((p) => {
+                  const on = p.id === portion?.id;
+                  return (
+                    <button key={p.id} role="radio" aria-checked={on} onClick={() => setPortionId(p.id)}
+                      className={cx('rounded-full border px-4 py-2 text-xs transition', on ? 'border-accent bg-accent text-accent-fg' : 'border-line text-fg-2 hover:border-fg-3 hover:text-fg')}>
+                      {l(portionLabel(p, levels))}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {showNutrition && (
             <section className="mt-7">
               <div className="rule mb-3 text-[10px] uppercase tracking-[0.22em]"><span>{t('menu.composition')}</span></div>
-              <NutritionRow dish={dish} />
+              <NutritionRow nutrition={nutrition} />
             </section>
           )}
           {showCore && (
@@ -59,8 +84,8 @@ export function DishDetail({ dish, all, onClose, onPick, showNutrition, showCore
             </section>
           )}
           <div className="mt-7 space-y-6">
-            <ItemList items={dish.ingredients} title={t('menu.ingredients')} />
-            <ItemList items={dish.sideDishes} title={t('menu.sides')} />
+            <ItemList rows={ingredients} title={t('menu.ingredients')} />
+            <ItemList rows={sides} title={t('menu.sides')} />
           </div>
           {extra && (
             <section className="mt-7 rounded-2xl border border-accent/30 bg-accent/5 p-4">

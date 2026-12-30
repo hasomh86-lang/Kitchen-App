@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Dish, ThemeId } from '@shared/types';
+import type { Nutrition, PortionLevel, ThemeId } from '@shared/types';
 import { THEMES } from '@shared/types';
 import { useI18n } from '@/lib/i18n';
 import { Drop, Flame, Protein, Wheat } from '@/components/icons';
@@ -20,11 +20,11 @@ const AXES: { id: Axis; icon: typeof Flame; unit: string; bands: [number, number
   { id: 'carbohydrates', icon: Wheat, unit: 'g', bands: [30, 60] },
 ];
 
-export function matchesLimits(d: Dish, limits: Limits) {
+export function matchesLimits(n: Nutrition, limits: Limits) {
   for (const ax of AXES) {
     const band = limits[ax.id];
     if (band === undefined) continue;
-    const v = d.nutrition[ax.id];
+    const v = n[ax.id];
     const [a, b] = ax.bands;
     if (band === 0 && !(v < a)) return false;
     if (band === 1 && !(v >= a && v <= b)) return false;
@@ -77,6 +77,35 @@ export function LimitFilters({ value, onChange, className }: { value: Limits; on
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/*  Portion picker — the guest's level for the whole menu, kept on the device */
+/* ------------------------------------------------------------------------- */
+const levelKey = (slug: string) => `ak.level.${slug}`;
+
+export function useLevelPick(slug: string): [string | null, (id: string | null) => void] {
+  const [id, setId] = useState<string | null>(() => { try { return localStorage.getItem(levelKey(slug)) || null; } catch { return null; } });
+  const set = (next: string | null) => {
+    setId(next);
+    try { next ? localStorage.setItem(levelKey(slug), next) : localStorage.removeItem(levelKey(slug)); } catch { /* ignore */ }
+  };
+  return [id, set];
+}
+
+export function PortionPicker({ levels, value, onChange, className }: { levels: PortionLevel[]; value: string | null; onChange: (id: string | null) => void; className?: string }) {
+  const { t, l } = useI18n();
+  if (!levels.length) return null;
+  const chip = (on: boolean) => cx('shrink-0 rounded-full border px-4 py-2 text-xs transition',
+    on ? 'border-accent bg-accent/10 text-accent' : 'border-line bg-bg-2/60 text-fg-2 hover:border-fg-3 hover:text-fg');
+  return (
+    <div role="radiogroup" aria-label={t('menu.yourPortion')} className={cx('flex gap-2', className)}>
+      <button role="radio" aria-checked={!value} onClick={() => onChange(null)} className={chip(!value)}>{t('common.all')}</button>
+      {levels.map((x) => (
+        <button key={x.id} role="radio" aria-checked={value === x.id} onClick={() => onChange(x.id)} className={chip(value === x.id)}>{l(x.label)}</button>
+      ))}
     </div>
   );
 }

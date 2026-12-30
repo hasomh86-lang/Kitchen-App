@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import type { Dish, Order, OrderItem, OrderStatus } from '@shared/types';
-import { ORDER_STATUS, TRANSITIONS } from '@shared/types';
+import type { Dish, Order, OrderItem, OrderStatus, Portion } from '@shared/types';
+import { ORDER_STATUS, TRANSITIONS, portionLabel } from '@shared/types';
 import { api, imgSrc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { fmtDate, useI18n } from '@/lib/i18n';
+import { countPortions, fmtDate, useI18n } from '@/lib/i18n';
 import { useCatalog, useInvalidate, useOrders, useWorkingMenu } from '@/lib/staff';
 import { Plus } from '@/components/icons';
 import { Badge, Button, Confirm, Empty, Field, Input, Modal, Segmented, Textarea, cx, useToast } from '@/components/ui';
@@ -121,7 +121,13 @@ function OrderCard({ o, mode, big, onEdit }: { o: Order; mode: 'butler' | 'chef'
       <ul className={cx('mt-3 space-y-1.5 border-t border-line pt-3', big ? 'text-base' : 'text-sm')}>
         {o.items.map((it, i) => (
           <li key={i}>
-            <div className="flex items-start gap-2"><span className="w-7 shrink-0 font-display text-lg leading-tight text-accent">{it.quantity}×</span><span className="leading-tight">{l(it.name)}</span></div>
+            <div className="flex items-start gap-2">
+              <span className="w-7 shrink-0 font-display text-lg leading-tight text-accent">{it.quantity}×</span>
+              <span className="leading-tight">
+                {l(it.name)}
+                {l(it.portionLabel) && <span className={cx('ms-2 inline-block rounded-md bg-fg px-1.5 py-0.5 align-middle font-semibold leading-none text-bg', big ? 'text-xs' : 'text-[11px]')}>{l(it.portionLabel)}</span>}
+              </span>
+            </div>
             {it.notes && <div className="ms-9 text-xs text-amber-700">↳ {it.notes}</div>}
           </li>
         ))}
@@ -154,10 +160,11 @@ function OrderCard({ o, mode, big, onEdit }: { o: Order; mode: 'butler' | 'chef'
 
 /* ============================ ORDER COMPOSER ============================= */
 function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Order | null; onClose: () => void }) {
-  const { t, l } = useI18n();
+  const { t, l, lang } = useI18n();
   const toast = useToast();
   const invalidate = useInvalidate();
   const cat = useCatalog(menuId);
+  const levels = cat.data?.levels ?? [];
   const [f, setF] = useState({
     customerName: order?.customerName ?? '', customerContact: order?.customerContact ?? '',
     deliveryAt: order?.deliveryAt ? toLocalInput(order.deliveryAt) : '', specialInstructions: order?.specialInstructions ?? '', internalNotes: order?.internalNotes ?? '',
@@ -165,20 +172,36 @@ function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Orde
   });
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState<'draft' | 'submit' | null>(null);
-  const dishes = (cat.data?.dishes ?? []).filter((d) => !d.isHidden);
+  const allDishes = cat.data?.dishes ?? [];
+  const dishes = allDishes.filter((d) => !d.isHidden);
   const qq = q.trim().toLowerCase();
   const picks = qq ? dishes.filter((d) => [d.name.en, d.name.ar].some((s) => s.toLowerCase().includes(qq))) : dishes;
+  const portionsOf = (it: OrderItem) => allDishes.find((d) => d.id === it.dishId)?.portions ?? [];
 
+  // A line is one dish in one portion: the same dish in two portions is two lines.
   const add = (d: Dish) => setF((x) => {
-    const i = x.items.findIndex((it) => it.dishId === d.id);
+    const p = d.portions[0];
+    const line: OrderItem = { dishId: d.id, name: d.name, quantity: 1, notes: '', ...(p ? { portionId: p.id, portionLabel: portionLabel(p, levels) } : {}) };
+    const i = x.items.findIndex((it) => lineKey(it) === lineKey(line));
     if (i >= 0) return { ...x, items: x.items.map((it, j) => (j === i ? { ...it, quantity: it.quantity + 1 } : it)) };
-    return { ...x, items: [...x.items, { dishId: d.id, name: d.name, quantity: 1, notes: '' }] };
+    return { ...x, items: [...x.items, line] };
   });
   const upd = (i: number, patch: Partial<OrderItem>) => setF((x) => ({ ...x, items: x.items.map((it, j) => (j === i ? { ...it, ...patch } : it)).filter((it) => it.quantity > 0) }));
+  const setPortion = (i: number, p: Portion) => setF((x) => {
+    const cur = x.items[i];
+    if (!cur || cur.portionId === p.id) return x;
+    const moved: OrderItem = { ...cur, portionId: p.id, portionLabel: portionLabel(p, levels) };
+    const j = x.items.findIndex((it, k) => k !== i && lineKey(it) === lineKey(moved));
+    if (j < 0) return { ...x, items: x.items.map((it, k) => (k === i ? moved : it)) };
+    // That dish is already on the order in this portion: one line, both quantities.
+    const both = { ...x.items[j], quantity: x.items[j].quantity + cur.quantity, notes: [x.items[j].notes, cur.notes].filter(Boolean).join(' · ').slice(0, 500) };
+    return { ...x, items: x.items.map((it, k) => (k === j ? both : it)).filter((_, k) => k !== i) };
+  });
 
   const save = async (status: 'draft' | 'submitted') => {
     if (!f.customerName.trim()) return toast.push(t('order.customer'), 'err');
     if (!f.items.length) return toast.push(t('order.addDish'), 'err');
+    if (status === 'submitted' && f.items.some((it) => !it.portionId && portionsOf(it).length > 0)) return toast.push(t('order.pickPortion'), 'err');
     setBusy(status === 'draft' ? 'draft' : 'submit');
     const body = { ...f, deliveryAt: f.deliveryAt ? new Date(f.deliveryAt).toISOString() : null };
     try {
@@ -214,8 +237,11 @@ function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Orde
             <div className="mb-1.5 text-xs font-medium tracking-wide text-fg-2">{t('order.items')} ({f.items.reduce((n, i) => n + i.quantity, 0)})</div>
             {f.items.length === 0 && <div className="rounded-xl border border-dashed border-line p-4 text-center text-xs text-fg-3">{t('order.addDish')} →</div>}
             <div className="space-y-2">
-              {f.items.map((it, i) => (
-                <div key={it.dishId} className="rounded-xl border border-line p-2.5">
+              {f.items.map((it, i) => {
+                const portions = portionsOf(it);
+                const gone = !!it.portionId && !portions.some((p) => p.id === it.portionId);
+                return (
+                <div key={lineKey(it)} className="rounded-xl border border-line p-2.5">
                   <div className="flex items-center gap-2">
                     <span className="flex-1 text-sm font-medium">{l(it.name)}</span>
                     <div className="flex items-center rounded-lg border border-line">
@@ -224,9 +250,28 @@ function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Orde
                       <button onClick={() => upd(i, { quantity: it.quantity + 1 })} className="px-2.5 py-1 text-fg-2">+</button>
                     </div>
                   </div>
+                  {(portions.length > 0 || gone) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {/* Ordered in a portion the dish no longer has: it stays on the ticket until another is chosen. */}
+                      {gone && l(it.portionLabel) && <span title={t('order.portionGone')} className="rounded-full border border-amber-400/70 bg-amber-400/15 px-2.5 py-1 text-[11px] text-amber-800">{l(it.portionLabel)}</span>}
+                      {portions.length > 0 && (
+                        <div role="radiogroup" aria-label={t('menu.portion')} className="flex flex-wrap gap-1.5">
+                          {portions.map((p) => {
+                            const on = p.id === it.portionId;
+                            return (
+                              <button key={p.id} type="button" role="radio" aria-checked={on} onClick={() => setPortion(i, p)}
+                                className={cx('rounded-full border px-2.5 py-1 text-[11px] transition', on ? 'border-fg bg-fg text-bg' : 'border-line text-fg-2 hover:border-fg-3')}>{l(portionLabel(p, levels))}</button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {gone && l(it.portionLabel) && <div className="mt-1.5 text-[11px] leading-snug text-amber-700">{t(portions.length > 0 ? 'order.portionGonePick' : 'order.portionGone')}</div>}
                   <input value={it.notes} onChange={(e) => upd(i, { notes: e.target.value })} placeholder={t('order.notes')} className="input mt-2 h-8 py-0 text-xs" />
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -237,7 +282,10 @@ function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Orde
             {picks.map((d) => (
               <button key={d.id} onClick={() => add(d)} className="overflow-hidden rounded-xl border border-line bg-bg text-start transition hover:border-fg-3 active:scale-[0.98]">
                 <div className="aspect-square bg-white">{d.image && <img src={imgSrc(d.image)} alt="" loading="lazy" className="h-full w-full object-cover" />}</div>
-                <div className="p-2 text-xs leading-tight">{l(d.name)}</div>
+                <div className="p-2 text-xs leading-tight">
+                  {l(d.name)}
+                  {d.portions.length > 1 && <div className="mt-0.5 text-[10px] text-fg-3">{countPortions(d.portions.length, lang)}</div>}
+                </div>
               </button>
             ))}
           </div>
@@ -246,6 +294,8 @@ function OrderComposer({ menuId, order, onClose }: { menuId: string; order: Orde
     </Modal>
   );
 }
+
+const lineKey = (it: OrderItem) => `${it.dishId}:${it.portionId ?? ''}`;
 
 function toLocalInput(iso: string) {
   const d = new Date(iso);
