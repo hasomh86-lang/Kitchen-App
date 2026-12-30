@@ -2,6 +2,7 @@
 // showing the menu when the connection drops, and only refetches when the
 // server says content changed.
 import type { PublicMenuBundle } from '@shared/types';
+import { normalizeBundle } from './portions';
 
 const tokenKey = (slug: string) => `ak.device.${slug}`;
 const bundleKey = (slug: string) => `ak.bundle.${slug}`;
@@ -16,7 +17,7 @@ export const bundleCache = {
   get(slug: string): PublicMenuBundle | null {
     try {
       const raw = localStorage.getItem(bundleKey(slug));
-      return raw ? (JSON.parse(raw) as PublicMenuBundle) : null;
+      return raw ? normalizeBundle(JSON.parse(raw) as PublicMenuBundle) : null;
     } catch { return null; }
   },
   set(slug: string, b: PublicMenuBundle) {
@@ -35,7 +36,7 @@ export async function loadBundle(slug: string, token: string): Promise<{ bundle:
     if (res.status === 401) throw Object.assign(new Error('unauthorized'), { code: 401 });
     if (res.status === 404) throw Object.assign(new Error('notfound'), { code: 404 });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const bundle = (await res.json()) as PublicMenuBundle;
+    const bundle = normalizeBundle((await res.json()) as PublicMenuBundle);
     bundleCache.set(slug, bundle);
     return { bundle, fromCache: false, changed: !!cached && cached.menu.contentUpdatedAt !== bundle.menu.contentUpdatedAt };
   } catch (e: any) {

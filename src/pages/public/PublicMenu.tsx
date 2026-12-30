@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Category, Dish, PublicMenuBundle, ThemeId } from '@shared/types';
+import type { Category, PortionLevel, PublicMenuBundle, ThemeId } from '@shared/types';
+import { portionLabel } from '@shared/types';
 import { imgSrc } from '@/lib/api';
-import { useI18n } from '@/lib/i18n';
+import { countPortions, dishesAtOtherPortions, useI18n } from '@/lib/i18n';
 import { bundleCache, deviceToken, loadBundle } from '@/lib/menuCache';
+import { dishesForLevel, kcalRange, matchPortion, type MenuDish } from '@/lib/portions';
 import { ArrowStart, Globe, Key, Monogram, Search, Wifi } from '@/components/icons';
 import { cx } from '@/components/ui';
 import { DishDetail } from './DishDetail';
 import { CoreRow, Disclaimer, Img, NutritionRow, Tags, useReveal } from './parts';
-import { LimitFilters, ThemePicker, ViewToggle, guestTheme, hasLimits, matchesLimits, useViewMode, type Limits, type ViewMode } from './controls';
+import { LimitFilters, PortionPicker, ThemePicker, ViewToggle, guestTheme, hasLimits, matchesLimits, useLevelPick, useViewMode, type Limits, type ViewMode } from './controls';
+
+/** How the dish lists show portions: the menu's levels, and whether one portion is being shown on purpose. */
+interface PortionView { levels: PortionLevel[]; levelPicked: boolean; single: boolean }
+
+/** Everything a search looks through. With no level picked, an ingredient of any portion counts. */
+function searchText(d: MenuDish, levelPicked: boolean): string[] {
+  const ingredients = levelPicked || !d.portions.length
+    ? d.ingredients.flatMap((i) => [i.en, i.ar])
+    : d.portions.flatMap((p) => p.ingredients.flatMap((i) => [i.name.en, i.name.ar]));
+  return [d.name.en, d.name.ar, d.description.en, d.description.ar, ...ingredients, ...d.tags.flatMap((x) => [x.label.en, x.label.ar])];
+}
 
 type GateState =
   | { kind: 'loading' }
@@ -20,7 +33,7 @@ export default function PublicMenu({ slug }: { slug: string }) {
   const [state, setState] = useState<GateState>({ kind: 'loading' });
   const [catId, setCatId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState<Dish | null>(null);
+  const [open, setOpen] = useState<MenuDish | null>(null);
   const [disclaimerFor, setDisclaimerFor] = useState<Category | null>(null);
   const seenDisclaimer = useRef(new Set<string>());
   const [toast, setToast] = useState<string | null>(null);
@@ -29,6 +42,7 @@ export default function PublicMenu({ slug }: { slug: string }) {
   const [view, setView] = useViewMode();
   const [themeOpen, setThemeOpen] = useState(false);
   const [themeOverride, setThemeOverride] = useState<ThemeId | null>(() => guestTheme.get());
+  const [levelPick, setLevelPick] = useLevelPick(slug);
 
   const applyTheme = useCallback((theme: ThemeId) => { document.documentElement.dataset.theme = guestTheme.get() ?? theme; }, []);
   const pickTheme = (t: ThemeId | null, menuDefault: ThemeId) => {
@@ -73,24 +87,30 @@ export default function PublicMenu({ slug }: { slug: string }) {
   }, [state.kind, load]);
 
   const bundle = state.kind === 'ready' ? state.bundle : null;
+  const levels = bundle?.levels ?? [];
+  // A level that has since left the menu no longer narrows anything.
+  const level = levelPick && levels.some((x) => x.id === levelPick) ? levelPick : null;
+  // The menu as this guest sees it: every dish through the portion for their level.
+  const menuDishes = useMemo(() => dishesForLevel(bundle?.dishes ?? [], level), [bundle, level]);
   const dishesByCat = useMemo(() => {
-    const m = new Map<string, Dish[]>();
-    for (const d of bundle?.dishes ?? []) m.set(d.categoryId, [...(m.get(d.categoryId) ?? []), d]);
+    const m = new Map<string, MenuDish[]>();
+    for (const d of menuDishes) m.set(d.categoryId, [...(m.get(d.categoryId) ?? []), d]);
     return m;
-  }, [bundle]);
+  }, [menuDishes]);
 
   const q = query.trim().toLowerCase();
   const filtering = hasLimits(limits);
   // Search text + nutrition limits together. Null means "no filtering active".
   const searchResults = useMemo(() => {
     if ((!q && !filtering) || !bundle) return null;
-    return bundle.dishes.filter((d) => {
-      if (!matchesLimits(d, limits)) return false;
-      if (!q) return true;
-      return [d.name.en, d.name.ar, d.description.en, d.description.ar, ...d.ingredients.flatMap((i) => [i.en, i.ar]), ...d.tags.flatMap((x) => [x.label.en, x.label.ar])]
-        .some((s) => s?.toLowerCase().includes(q));
-    });
-  }, [q, filtering, limits, bundle]);
+    const out: MenuDish[] = [];
+    for (const d of menuDishes) {
+      const hit = filtering ? matchPortion(d, !!level, (n) => matchesLimits(n, limits)) : d;
+      if (hit && (!q || searchText(hit, !!level).some((s) => s?.toLowerCase().includes(q)))) out.push(hit);
+    }
+    return out;
+  }, [q, filtering, limits, bundle, menuDishes, level]);
+  const portionView: PortionView = { levels, levelPicked: !!level, single: !!level || filtering };
 
   const openCategory = (c: Category) => {
     setCatId(c.id);
@@ -160,6 +180,13 @@ export default function PublicMenu({ slug }: { slug: string }) {
               </div>
             </div>
 
+            {levels.length > 0 && (
+              <div className="mt-8 animate-rise" style={{ animationDelay: '280ms' }}>
+                <div className="rule mb-4 text-[10px] uppercase tracking-[0.3em]"><span>{t('menu.yourPortion')}</span></div>
+                <PortionPicker levels={levels} value={level} onChange={setLevelPick} className="flex-wrap justify-center" />
+              </div>
+            )}
+
             {s.showNutrition && <LimitFilters value={limits} onChange={setLimits} className="mt-10" />}
 
             {searchResults ? (
@@ -168,7 +195,7 @@ export default function PublicMenu({ slug }: { slug: string }) {
                   <div className="text-[10px] uppercase tracking-[0.3em] text-fg-3">{searchResults.length} {t('menu.dishes')}</div>
                   <ViewToggle value={view} onChange={setView} />
                 </div>
-                <SearchGrid results={searchResults} onOpen={setOpen} showNutrition={s.showNutrition} view={view} />
+                <SearchGrid results={searchResults} onOpen={setOpen} showNutrition={s.showNutrition} view={view} portions={portionView} />
               </>
             ) : (
               <>
@@ -193,6 +220,8 @@ export default function PublicMenu({ slug }: { slug: string }) {
             c={current}
             index={categories.findIndex((x) => x.id === current.id)}
             dishes={(searchResults ?? dishesByCat.get(current.id) ?? []).filter((d) => !searchResults || d.categoryId === current.id)}
+            elsewhere={level && !searchResults ? state.bundle.dishes.filter((d) => d.categoryId === current.id).length - (dishesByCat.get(current.id)?.length ?? 0) : 0}
+            portions={portionView} level={level} onLevel={setLevelPick}
             query={query} onQuery={setQuery}
             limits={limits} onLimits={setLimits}
             view={view} onView={setView}
@@ -206,7 +235,7 @@ export default function PublicMenu({ slug }: { slug: string }) {
 
       <footer className="pb-10 text-center text-[10px] uppercase tracking-[0.3em] text-fg-3">{l(s.title)} · {lang === 'ar' ? 'تجربة طعام خاصة' : 'Private dining'}</footer>
 
-      {open && <DishDetail dish={open} all={state.bundle.dishes} onClose={() => setOpen(null)} onPick={setOpen} showNutrition={s.showNutrition} showCore={s.showCoreComponents} />}
+      {open && <DishDetail dish={open} all={menuDishes} levels={levels} onClose={() => setOpen(null)} onPick={setOpen} showNutrition={s.showNutrition} showCore={s.showCoreComponents} />}
       {disclaimerFor && <Disclaimer category={disclaimerFor} onClose={() => setDisclaimerFor(null)} />}
       {toast && <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full bg-fg px-4 py-2 text-xs text-bg shadow-xl animate-rise">{toast}</div>}
     </div>
@@ -272,7 +301,7 @@ function CategoryCard({ c, i, count, onOpen }: { c: Category; i: number; count: 
  * widens and shows its copy, the others collapse to a vertical title. Hover or
  * focus previews, click opens. Mirrors the interaction guests liked on v1.
  */
-function CategoryStrip({ categories, counts, onOpen }: { categories: Category[]; counts: Map<string, Dish[]>; onOpen: (c: Category) => void }) {
+function CategoryStrip({ categories, counts, onOpen }: { categories: Category[]; counts: Map<string, MenuDish[]>; onOpen: (c: Category) => void }) {
   const { l, t } = useI18n();
   const [active, setActive] = useState(0);
   const { ref, shown } = useReveal<HTMLDivElement>();
@@ -309,40 +338,44 @@ function CategoryStrip({ categories, counts, onOpen }: { categories: Category[];
   );
 }
 
-function DishGrid({ dishes, onOpen, showNutrition, showCore, view }: { dishes: Dish[]; onOpen: (d: Dish) => void; showNutrition: boolean; showCore: boolean; view: ViewMode }) {
+function DishGrid({ dishes, onOpen, showNutrition, showCore, view, portions }: { dishes: MenuDish[]; onOpen: (d: MenuDish) => void; showNutrition: boolean; showCore: boolean; view: ViewMode; portions: PortionView }) {
   if (view === 'list') {
     return (
       <div className="divide-y divide-line rounded-2xl border border-line bg-bg-2/50">
-        {dishes.map((d, i) => <DishRow key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} />)}
+        {dishes.map((d, i) => <DishRow key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} portions={portions} />)}
       </div>
     );
   }
   if (view === 'compact') {
     return (
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-        {dishes.map((d, i) => <DishTile key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} />)}
+        {dishes.map((d, i) => <DishTile key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} portions={portions} />)}
       </div>
     );
   }
   return (
     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-      {dishes.map((d, i) => <DishCard key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} showCore={showCore} />)}
+      {dishes.map((d, i) => <DishCard key={d.id} d={d} i={i} onOpen={() => onOpen(d)} showNutrition={showNutrition} showCore={showCore} portions={portions} />)}
     </div>
   );
 }
 
-function SearchGrid({ results, onOpen, showNutrition, view }: { results: Dish[]; onOpen: (d: Dish) => void; showNutrition: boolean; view: ViewMode }) {
+function SearchGrid({ results, onOpen, showNutrition, view, portions }: { results: MenuDish[]; onOpen: (d: MenuDish) => void; showNutrition: boolean; view: ViewMode; portions: PortionView }) {
   const { t } = useI18n();
   if (!results.length) return <p className="mt-12 text-center text-sm text-fg-3">{t('menu.noResults')}</p>;
-  return <div className="mt-6"><DishGrid dishes={results} onOpen={onOpen} showNutrition={showNutrition} showCore={false} view={view} /></div>;
+  return <div className="mt-6"><DishGrid dishes={results} onOpen={onOpen} showNutrition={showNutrition} showCore={false} view={view} portions={portions} /></div>;
 }
 
-function CategoryView({ c, index, dishes, query, onQuery, limits, onLimits, view, onView, onBack, onOpen, showNutrition, showCore, siblings, onSwitch }: {
-  c: Category; index: number; dishes: Dish[]; query: string; onQuery: (q: string) => void; limits: Limits; onLimits: (l: Limits) => void;
-  view: ViewMode; onView: (v: ViewMode) => void; onBack: () => void; onOpen: (d: Dish) => void;
+function CategoryView({ c, index, dishes, elsewhere, portions, level, onLevel, query, onQuery, limits, onLimits, view, onView, onBack, onOpen, showNutrition, showCore, siblings, onSwitch }: {
+  c: Category; index: number; dishes: MenuDish[];
+  /** Dishes of this category the chosen level leaves out. */
+  elsewhere: number;
+  portions: PortionView; level: string | null; onLevel: (id: string | null) => void;
+  query: string; onQuery: (q: string) => void; limits: Limits; onLimits: (l: Limits) => void;
+  view: ViewMode; onView: (v: ViewMode) => void; onBack: () => void; onOpen: (d: MenuDish) => void;
   showNutrition: boolean; showCore: boolean; siblings: Category[]; onSwitch: (c: Category) => void;
 }) {
-  const { l, t } = useI18n();
+  const { l, t, lang } = useI18n();
   const [filtersOpen, setFiltersOpen] = useState(hasLimits(limits));
   return (
     <div className="animate-fade">
@@ -372,19 +405,35 @@ function CategoryView({ c, index, dishes, query, onQuery, limits, onLimits, view
           <ViewToggle value={view} onChange={onView} />
         </div>
       </div>
+      {portions.levels.length > 0 && (
+        <div className="mb-6 flex items-center gap-3">
+          <span className="shrink-0 text-[10px] uppercase tracking-[0.25em] text-fg-3">{t('menu.portion')}</span>
+          <PortionPicker levels={portions.levels} value={level} onChange={onLevel} className="overflow-x-auto no-scrollbar" />
+        </div>
+      )}
       {showNutrition && filtersOpen && <LimitFilters value={limits} onChange={onLimits} className="mb-10 rounded-2xl border border-line bg-bg-2/50 p-5" />}
 
       {dishes.length === 0 ? (
-        <p className="py-16 text-center text-sm text-fg-3">{t('menu.noResults')}</p>
+        <div className="py-16 text-center">
+          <p className="text-sm text-fg-3">{elsewhere > 0 ? t('menu.noneAtPortion') : t('menu.noResults')}</p>
+          {elsewhere > 0 && <button onClick={() => onLevel(null)} className="mt-4 rounded-full border border-line px-4 py-2 text-xs text-fg-2 transition hover:border-accent hover:text-fg">{t('menu.showAllPortions')}</button>}
+        </div>
       ) : (
-        <DishGrid dishes={dishes} onOpen={onOpen} showNutrition={showNutrition} showCore={showCore} view={view} />
+        <>
+          <DishGrid dishes={dishes} onOpen={onOpen} showNutrition={showNutrition} showCore={showCore} view={view} portions={portions} />
+          {elsewhere > 0 && (
+            <p className="mt-8 text-center text-xs text-fg-3">
+              {dishesAtOtherPortions(elsewhere, lang)} · <button onClick={() => onLevel(null)} className="text-fg-2 underline decoration-line underline-offset-4 transition hover:text-fg">{t('menu.showAllPortions')}</button>
+            </p>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 /* Compact tile: photo-first, name + kcal only. */
-function DishTile({ d, i, onOpen, showNutrition }: { d: Dish; i: number; onOpen: () => void; showNutrition: boolean }) {
+function DishTile({ d, i, onOpen, showNutrition, portions }: { d: MenuDish; i: number; onOpen: () => void; showNutrition: boolean; portions: PortionView }) {
   const { l, t } = useI18n();
   const { ref, shown } = useReveal<HTMLButtonElement>();
   return (
@@ -396,16 +445,17 @@ function DishTile({ d, i, onOpen, showNutrition }: { d: Dish; i: number; onOpen:
       </div>
       <div className="p-3">
         <div className="line-clamp-2 font-display text-base leading-tight">{l(d.name)}</div>
-        {showNutrition && <div className="mt-1 text-[10px] uppercase tracking-[0.15em] text-fg-3"><span className="text-accent">{Math.round(d.nutrition.calories)}</span> {t('menu.kcal')}</div>}
+        {showNutrition && <div className="mt-1 text-[10px] uppercase tracking-[0.15em] text-fg-3"><span className="text-accent">{kcalRange(d, portions.single)}</span> {t('menu.kcal')}</div>}
       </div>
     </button>
   );
 }
 
 /* List row: thumbnail, name, one-line macros with a dotted leader. */
-function DishRow({ d, i, onOpen, showNutrition }: { d: Dish; i: number; onOpen: () => void; showNutrition: boolean }) {
-  const { l, t } = useI18n();
+function DishRow({ d, i, onOpen, showNutrition, portions }: { d: MenuDish; i: number; onOpen: () => void; showNutrition: boolean; portions: PortionView }) {
+  const { l, t, lang } = useI18n();
   const n = d.nutrition;
+  const several = d.portions.length > 1 && !portions.single;
   return (
     <button onClick={onOpen} className="group flex w-full items-center gap-4 px-4 py-4 text-start transition hover:bg-bg-3/60 sm:gap-6 sm:px-6">
       <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-white sm:h-20 sm:w-20"><Img src={d.image} alt="" className="h-full w-full transition duration-700 group-hover:scale-105" /></div>
@@ -418,7 +468,9 @@ function DishRow({ d, i, onOpen, showNutrition }: { d: Dish; i: number; onOpen: 
         </div>
         {showNutrition && (
           <div className="mt-1.5 text-[10px] uppercase tracking-[0.18em] text-fg-3">
-            <span className="text-accent">{Math.round(n.calories)} {t('menu.kcal')}</span> · {Math.round(n.protein)}{t('menu.g')} {t('menu.protein')} · {Math.round(n.carbohydrates)}{t('menu.g')} {t('menu.carbs')} · {Math.round(n.fat)}{t('menu.g')} {t('menu.fat')}
+            {several
+              ? <><span className="text-accent">{kcalRange(d, false)} {t('menu.kcal')}</span> · {countPortions(d.portions.length, lang)}</>
+              : <><span className="text-accent">{Math.round(n.calories)} {t('menu.kcal')}</span> · {Math.round(n.protein)}{t('menu.g')} {t('menu.protein')} · {Math.round(n.carbohydrates)}{t('menu.g')} {t('menu.carbs')} · {Math.round(n.fat)}{t('menu.g')} {t('menu.fat')}</>}
           </div>
         )}
       </div>
@@ -427,8 +479,10 @@ function DishRow({ d, i, onOpen, showNutrition }: { d: Dish; i: number; onOpen: 
   );
 }
 
-function DishCard({ d, i, onOpen, showNutrition, showCore }: { d: Dish; i: number; onOpen: () => void; showNutrition: boolean; showCore: boolean }) {
+function DishCard({ d, i, onOpen, showNutrition, showCore, portions }: { d: MenuDish; i: number; onOpen: () => void; showNutrition: boolean; showCore: boolean; portions: PortionView }) {
   const { l } = useI18n();
+  // With no level picked, the card names the dish's portions and marks the one its figures belong to.
+  const named = d.portions.length > 1 && !portions.levelPicked;
   const { ref, shown } = useReveal<HTMLElement>();
   return (
     <article ref={ref} className={cx('group overflow-hidden rounded-2xl border border-line bg-bg-2 transition duration-700', shown ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0')} style={{ transitionDelay: `${(i % 3) * 80}ms` }}>
@@ -442,7 +496,17 @@ function DishCard({ d, i, onOpen, showNutrition, showCore }: { d: Dish; i: numbe
         <div className="p-5">
           <h3 className="font-display text-2xl leading-tight">{l(d.name)}</h3>
           {l(d.description) && <p className="mt-2 line-clamp-2 text-sm text-fg-2">{l(d.description)}</p>}
-          {showNutrition && <div className="mt-5 border-t border-line pt-4"><NutritionRow dish={d} compact /></div>}
+          {named && (
+            <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] uppercase tracking-[0.14em] text-fg-3">
+              {d.portions.map((p, j) => (
+                <span key={p.id} className="flex items-center gap-2">
+                  {j > 0 && <span aria-hidden>·</span>}
+                  <span className={showNutrition && p.id === d.shown?.id ? 'text-accent' : undefined}>{l(portionLabel(p, portions.levels))}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {showNutrition && <div className={cx('border-t border-line pt-4', named ? 'mt-3' : 'mt-5')}><NutritionRow nutrition={d.nutrition} compact /></div>}
           {showCore && d.coreComponents.length > 0 && <div className="mt-4 border-t border-line pt-4"><CoreRow dish={d} size="sm" /></div>}
         </div>
       </button>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Category, Dish, L10n } from '@shared/types';
-import { CORE_COMPONENTS, SUITABLE_FOR } from '@shared/types';
+import type { Category, Dish, L10n, Lang, Nutrition, PortionItem } from '@shared/types';
+import { CORE_COMPONENTS, SUITABLE_FOR, pick, portionAmountText } from '@shared/types';
 import { imgSrc } from '@/lib/api';
 import { splitAmount, useI18n } from '@/lib/i18n';
 import { CoreIcon, Drop, Flame, Leaf, Protein, Wheat } from '@/components/icons';
@@ -28,9 +28,8 @@ export function Img({ src, alt, className, eager }: { src: string | null | undef
 }
 
 /* ------------------------------- Nutrition --------------------------------- */
-export function NutritionRow({ dish, compact }: { dish: Dish; compact?: boolean }) {
+export function NutritionRow({ nutrition: n, compact }: { nutrition: Nutrition; compact?: boolean }) {
   const { t } = useI18n();
-  const n = dish.nutrition;
   const items: { k: string; v: number; unit: string; icon: ReactNode; hot?: boolean }[] = [
     { k: t('menu.cals'), v: n.calories, unit: '', icon: <Flame size={14} />, hot: true },
     { k: t('menu.protein'), v: n.protein, unit: t('menu.g'), icon: <Protein size={14} /> },
@@ -104,22 +103,25 @@ export function SuitableChips({ dish }: { dish: Dish }) {
 }
 
 /* ------------------------------- Ingredients ------------------------------- */
-export function ItemList({ items, title }: { items: L10n[]; title: string }) {
-  const { l } = useI18n();
-  if (!items.length) return null;
+export interface ItemRow { name: string; amount: string }
+
+/** Lines written the old way ("Chicken breast: 150g"). */
+export const textRows = (items: L10n[], lang: Lang): ItemRow[] => items.map((it) => splitAmount(pick(it, lang)));
+/** A portion's items, which carry their quantity and unit separately. */
+export const portionRows = (items: PortionItem[], lang: Lang): ItemRow[] => items.map((it) => ({ name: pick(it.name, lang), amount: portionAmountText(it, lang) }));
+
+export function ItemList({ rows, title }: { rows: ItemRow[]; title: string }) {
+  if (!rows.length) return null;
   return (
     <div>
       <div className="rule mb-3 text-[10px] uppercase tracking-[0.22em]"><span>{title}</span></div>
       <ul className="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
-        {items.map((it, i) => {
-          const { name, amount } = splitAmount(l(it));
-          return (
-            <li key={i} className="flex items-baseline justify-between gap-3 border-b border-dotted border-line pb-1 text-sm">
-              <span className="text-fg">{name}</span>
-              {amount && <span className="shrink-0 font-display text-base text-fg-3">{amount}</span>}
-            </li>
-          );
-        })}
+        {rows.map((it, i) => (
+          <li key={i} className="flex items-baseline justify-between gap-3 border-b border-dotted border-line pb-1 text-sm">
+            <span className="text-fg">{it.name}</span>
+            {it.amount && <span className="shrink-0 font-display text-base text-fg-3">{it.amount}</span>}
+          </li>
+        ))}
       </ul>
     </div>
   );
