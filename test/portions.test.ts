@@ -157,6 +157,11 @@ describe('portions on a dish', () => {
     const ok = await save([{ levelId: mine.id, ingredients: [item('', '', 50), item('Rice', 'رز', 100)] }]);
     assert.equal(ok.status, 200);
     assert.equal(ok.body.dish.portions[0].ingredients.length, 1);
+
+    // A name can be as long as an ingredient line could be before portions, and no longer.
+    const long = 'x'.repeat(300);
+    assert.equal((await save([{ levelId: mine.id, ingredients: [item(long, '', 100)] }])).status, 200);
+    assert.equal((await save([{ levelId: mine.id, ingredients: [item(long + 'x', '', 100)] }])).status, 400, 'name too long');
   });
 });
 

@@ -66,7 +66,8 @@ export const portionItems = (v: unknown, field: string): PortionItem[] => {
       if (amount !== null && (amount < 0 || amount > 100000)) bad(`${field}[${i}].amount is out of range`);
       const unit: AmountUnit = x.unit === undefined || x.unit === null ? 'g' : x.unit;
       if (!AMOUNT_UNITS.includes(unit)) bad(`${field}[${i}].unit must be one of ${AMOUNT_UNITS.join(', ')}`);
-      return { name: l10n(x.name, `${field}[${i}].name`, 160), amount, unit };
+      // As long as a line could be before portions, so a dish written the old way always splits into portions.
+      return { name: l10n(x.name, `${field}[${i}].name`, 300), amount, unit };
     })
     .filter((x) => x.name.en || x.name.ar);
 };
