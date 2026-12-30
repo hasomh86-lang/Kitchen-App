@@ -127,22 +127,25 @@ export function pickPortion<T extends Pick<Portion, 'levelId'>>(portions: T[] | 
 
 const trimNum = (n: number) => String(Math.round(n * 100) / 100);
 
-/** "Chicken breast: 150g" — the text form older parts of the app (and search) understand. */
-export function portionItemText(it: PortionItem): L10n {
-  const unit = AMOUNT_UNITS.find((u) => u.id === it.unit) ?? AMOUNT_UNITS[0];
-  const side = (name: string, lang: Lang) => {
-    if (!name) return '';
-    if (it.amount === null) return name;
-    return `${name}: ${trimNum(it.amount)}${it.unit === 'pc' ? '' : unit.label[lang]}`;
-  };
-  return { en: side(it.name.en, 'en'), ar: side(it.name.ar, 'ar') };
-}
-
-/** Amount as a guest reads it: "150 g", "30 مل", "2 حبة". Empty when no amount was given. */
+/**
+ * Amount as a guest reads it: "150g", "30مل", and a bare count for pieces ("2"). Empty when no amount was given.
+ * Written the way amounts already read on dishes without portions, so a menu looks the same throughout.
+ */
 export function portionAmountText(it: PortionItem, lang: Lang): string {
   if (it.amount === null) return '';
   const unit = AMOUNT_UNITS.find((u) => u.id === it.unit) ?? AMOUNT_UNITS[0];
-  return `${trimNum(it.amount)} ${unit.label[lang]}`;
+  return `${trimNum(it.amount)}${it.unit === 'pc' ? '' : unit.label[lang]}`;
+}
+
+/** "Chicken breast: 150g" — the text form older parts of the app (and search) understand. */
+export function portionItemText(it: PortionItem): L10n {
+  const side = (lang: Lang) => {
+    const name = it.name[lang];
+    if (!name) return '';
+    const amount = portionAmountText(it, lang);
+    return amount ? `${name}: ${amount}` : name;
+  };
+  return { en: side('en'), ar: side('ar') };
 }
 
 export interface DishTag { label: L10n; color: string }
