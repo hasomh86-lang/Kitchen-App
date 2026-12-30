@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception';
-import type { L10n } from '@shared/types';
+import type { AmountUnit, L10n, Nutrition, PortionItem } from '@shared/types';
 
 export function bad(msg: string): never {
   throw new HTTPException(400, { message: msg });
@@ -38,6 +38,37 @@ export const l10nList = (v: unknown, field: string): L10n[] => {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v)) bad(`${field} must be a list`);
   return v.map((x, i) => l10n(x, `${field}[${i}]`, 300)).filter((x) => x.en || x.ar);
+};
+
+/** The five nutrition figures; anything missing counts as 0, nothing may be negative. */
+export const nutritionIn = (v: unknown, field = 'nutrition'): Nutrition => {
+  if (v !== undefined && v !== null && typeof v !== 'object') bad(`${field} must be an object`);
+  const o = (v ?? {}) as Record<string, unknown>;
+  const n = (k: keyof Nutrition) => {
+    const x = num(o[k], `${field}.${k}`);
+    if (x < 0 || x > 100000) bad(`${field}.${k} is out of range`);
+    return x;
+  };
+  return { calories: n('calories'), protein: n('protein'), fat: n('fat'), carbohydrates: n('carbohydrates'), fiber: n('fiber') };
+};
+
+const AMOUNT_UNITS: AmountUnit[] = ['g', 'ml', 'pc'];
+
+/** Recipe lines of a portion: [{ name: {en, ar}, amount, unit }]. Lines without a name are dropped. */
+export const portionItems = (v: unknown, field: string): PortionItem[] => {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) bad(`${field} must be a list`);
+  if (v.length > 60) bad(`${field} has too many lines`);
+  return v
+    .map((x: any, i: number): PortionItem => {
+      if (!x || typeof x !== 'object') bad(`${field}[${i}] must be {name, amount, unit}`);
+      const amount = x.amount === undefined || x.amount === null || x.amount === '' ? null : num(x.amount, `${field}[${i}].amount`);
+      if (amount !== null && (amount < 0 || amount > 100000)) bad(`${field}[${i}].amount is out of range`);
+      const unit: AmountUnit = x.unit === undefined || x.unit === null ? 'g' : x.unit;
+      if (!AMOUNT_UNITS.includes(unit)) bad(`${field}[${i}].unit must be one of ${AMOUNT_UNITS.join(', ')}`);
+      return { name: l10n(x.name, `${field}[${i}].name`, 160), amount, unit };
+    })
+    .filter((x) => x.name.en || x.name.ar);
 };
 
 export const strList = <T extends string>(v: unknown, field: string, allowed?: readonly T[]): T[] => {

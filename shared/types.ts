@@ -58,6 +58,93 @@ export interface Nutrition {
   fiber: number;
 }
 
+/* -------------------------------- Portions --------------------------------- */
+/*  One dish, several servings: calorie levels ("350 kcal", "500 kcal") or     */
+/*  sizes. Levels are defined once per menu so every dish names them the same  */
+/*  way; a dish may also carry a custom portion of its own (levelId null).     */
+
+export type AmountUnit = 'g' | 'ml' | 'pc';
+export const AMOUNT_UNITS: { id: AmountUnit; label: L10n }[] = [
+  { id: 'g', label: { en: 'g', ar: 'غ' } },
+  { id: 'ml', label: { en: 'ml', ar: 'مل' } },
+  { id: 'pc', label: { en: 'pc', ar: 'حبة' } },
+];
+
+/** One line of a portion's recipe: what is on the plate and how much of it. */
+export interface PortionItem {
+  name: L10n;
+  amount: number | null;
+  unit: AmountUnit;
+}
+
+/** A menu-wide serving level that dishes can offer a portion for. */
+export interface PortionLevel {
+  id: string;
+  menuId: string;
+  label: L10n;
+  sortOrder: number;
+}
+
+export interface Portion {
+  id: string;
+  levelId: string | null;
+  label: L10n;              // only shown when levelId is null (custom portion)
+  nutrition: Nutrition;
+  ingredients: PortionItem[];
+  sideDishes: PortionItem[];
+  sortOrder: number;
+}
+
+export const MAX_PORTIONS_PER_DISH = 12;
+export const MAX_LEVELS_PER_MENU = 24;
+
+export const emptyNutrition = (): Nutrition => ({ calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0 });
+
+/** The name a portion goes by: its level's label, else its own, else its calories. */
+export function portionLabel(p: Pick<Portion, 'levelId' | 'label' | 'nutrition'>, levels: PortionLevel[]): L10n {
+  const level = p.levelId ? levels.find((x) => x.id === p.levelId) : undefined;
+  if (level && (level.label.en || level.label.ar)) return level.label;
+  if (p.label.en || p.label.ar) return p.label;
+  const kcal = Math.round(p.nutrition.calories);
+  return { en: `${kcal} kcal`, ar: `${kcal} سعرة` };
+}
+
+/** Level-bound portions first, in the menu's level order; custom ones after, in their own order. */
+export function sortPortions<T extends Pick<Portion, 'levelId' | 'sortOrder'>>(portions: T[], levels: PortionLevel[]): T[] {
+  const rank = new Map(levels.map((l, i) => [l.id, i]));
+  const key = (p: T) => (p.levelId && rank.has(p.levelId) ? rank.get(p.levelId)! : levels.length + 1);
+  return portions
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => key(a.p) - key(b.p) || a.p.sortOrder - b.p.sortOrder || a.i - b.i)
+    .map((x) => x.p);
+}
+
+/** The portion a guest sees: the one for the chosen level, else the dish's first. Null when the dish has none. */
+export function pickPortion<T extends Pick<Portion, 'levelId'>>(portions: T[] | undefined, levelId: string | null): T | null {
+  if (!portions?.length) return null;
+  return (levelId && portions.find((p) => p.levelId === levelId)) || portions[0];
+}
+
+const trimNum = (n: number) => String(Math.round(n * 100) / 100);
+
+/** "Chicken breast: 150g" — the text form older parts of the app (and search) understand. */
+export function portionItemText(it: PortionItem): L10n {
+  const unit = AMOUNT_UNITS.find((u) => u.id === it.unit) ?? AMOUNT_UNITS[0];
+  const side = (name: string, lang: Lang) => {
+    if (!name) return '';
+    if (it.amount === null) return name;
+    return `${name}: ${trimNum(it.amount)}${it.unit === 'pc' ? '' : unit.label[lang]}`;
+  };
+  return { en: side(it.name.en, 'en'), ar: side(it.name.ar, 'ar') };
+}
+
+/** Amount as a guest reads it: "150 g", "30 مل", "2 حبة". Empty when no amount was given. */
+export function portionAmountText(it: PortionItem, lang: Lang): string {
+  if (it.amount === null) return '';
+  const unit = AMOUNT_UNITS.find((u) => u.id === it.unit) ?? AMOUNT_UNITS[0];
+  return `${trimNum(it.amount)} ${unit.label[lang]}`;
+}
+
 export interface DishTag { label: L10n; color: string }
 
 export const TAG_PALETTE = [
@@ -120,9 +207,14 @@ export interface Dish {
   extraInfo: L10n;
   image: string | null;
   angleImages: string[];
+  /**
+   * When the dish has portions, nutrition / ingredients / sideDishes describe its
+   * first portion (derived by the API), so anything that predates portions keeps working.
+   */
   ingredients: L10n[];
   sideDishes: L10n[];
   nutrition: Nutrition;
+  portions: Portion[];
   suitableFor: SuitableFor[];
   coreComponents: CoreComponent[];
   tags: DishTag[];
@@ -200,6 +292,8 @@ export interface OrderItem {
   name: L10n;       // snapshot at order time
   quantity: number;
   notes: string;
+  portionId?: string | null;     // which serving of the dish, when it has portions
+  portionLabel?: L10n | null;    // snapshot at order time, like the name
 }
 
 export interface Order {
@@ -231,6 +325,7 @@ export interface PublicMenuBundle {
   menu: { id: string; slug: string; name: string; settings: MenuSettings; contentUpdatedAt: string | null };
   categories: Category[];
   dishes: Dish[];
+  levels: PortionLevel[];   // only the levels at least one visible dish offers
 }
 
 export interface SessionUser {

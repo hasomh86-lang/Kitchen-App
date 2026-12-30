@@ -1,4 +1,5 @@
-import type { Category, Client, Device, Dish, L10n, Menu, MenuSettings, Order, User } from '@shared/types';
+import type { AmountUnit, Category, Client, Device, Dish, L10n, Menu, MenuSettings, Nutrition, Order, Portion, PortionItem, PortionLevel, User } from '@shared/types';
+import { portionItemText } from '@shared/types';
 
 export const now = () => new Date().toISOString();
 
@@ -58,7 +59,56 @@ export function rowToCategory(r: any): Category {
   };
 }
 
-export function rowToDish(r: any): Dish {
+const nutrition = (s: unknown): Nutrition => ({ calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0, ...j(s, {}) });
+
+const UNITS: AmountUnit[] = ['g', 'ml', 'pc'];
+const portionItems = (s: unknown): PortionItem[] =>
+  j<any[]>(s, []).map((x) => ({
+    name: { en: x?.name?.en ?? '', ar: x?.name?.ar ?? '' },
+    amount: typeof x?.amount === 'number' && Number.isFinite(x.amount) ? x.amount : null,
+    unit: UNITS.includes(x?.unit) ? x.unit : 'g',
+  }));
+
+export function rowToLevel(r: any): PortionLevel {
+  return { id: r.id, menuId: r.menu_id, label: l10n(r.label), sortOrder: r.sort_order ?? 0 };
+}
+
+export function rowToPortion(r: any): Portion {
+  return {
+    id: r.id,
+    levelId: r.level_id ?? null,
+    label: l10n(r.label),
+    nutrition: nutrition(r.nutrition),
+    ingredients: portionItems(r.ingredients),
+    sideDishes: portionItems(r.side_dishes),
+    sortOrder: r.sort_order ?? 0,
+  };
+}
+
+/**
+ * Portions come back level-bound first (in the menu's level order), then the dish's
+ * custom ones. The first is the dish's default serving.
+ */
+const PORTION_SELECT = `SELECT p.* FROM dish_portions p LEFT JOIN portion_levels l ON l.id = p.level_id`;
+const PORTION_ORDER = `ORDER BY p.dish_id, (l.id IS NULL), l.sort_order, l.created_at, p.sort_order, p.created_at`;
+
+export const portionsOfMenu = (db: D1Database, menuId: string) => db.prepare(`${PORTION_SELECT} WHERE p.menu_id = ? ${PORTION_ORDER}`).bind(menuId);
+export const portionsOfDish = (db: D1Database, dishId: string) => db.prepare(`${PORTION_SELECT} WHERE p.dish_id = ? ${PORTION_ORDER}`).bind(dishId);
+export const levelsOfMenu = (db: D1Database, menuId: string) => db.prepare('SELECT * FROM portion_levels WHERE menu_id = ? ORDER BY sort_order, created_at').bind(menuId);
+
+export function groupPortions(rows: any[]): Map<string, Portion[]> {
+  const m = new Map<string, Portion[]>();
+  for (const r of rows) {
+    const list = m.get(r.dish_id);
+    if (list) list.push(rowToPortion(r)); else m.set(r.dish_id, [rowToPortion(r)]);
+  }
+  return m;
+}
+
+export function rowToDish(r: any, portions: Portion[] = []): Dish {
+  // A dish with portions speaks through its first one, so the fields that predate
+  // portions (cards, filters, search, older cached clients) stay truthful.
+  const first = portions[0];
   return {
     id: r.id,
     menuId: r.menu_id,
@@ -68,9 +118,14 @@ export function rowToDish(r: any): Dish {
     extraInfo: l10n(r.extra_info),
     image: r.image ?? null,
     angleImages: j(r.angle_images, []),
-    ingredients: j<any[]>(r.ingredients, []).map((x) => (typeof x === 'string' ? { en: x, ar: '' } : { en: x.en ?? '', ar: x.ar ?? '' })),
-    sideDishes: j<any[]>(r.side_dishes, []).map((x) => (typeof x === 'string' ? { en: x, ar: '' } : { en: x.en ?? '', ar: x.ar ?? '' })),
-    nutrition: { calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0, ...j(r.nutrition, {}) },
+    ingredients: first
+      ? first.ingredients.map(portionItemText)
+      : j<any[]>(r.ingredients, []).map((x) => (typeof x === 'string' ? { en: x, ar: '' } : { en: x.en ?? '', ar: x.ar ?? '' })),
+    sideDishes: first
+      ? first.sideDishes.map(portionItemText)
+      : j<any[]>(r.side_dishes, []).map((x) => (typeof x === 'string' ? { en: x, ar: '' } : { en: x.en ?? '', ar: x.ar ?? '' })),
+    nutrition: first ? first.nutrition : nutrition(r.nutrition),
+    portions,
     suitableFor: j(r.suitable_for, []),
     coreComponents: j(r.core_components, []),
     tags: j(r.tags, []),

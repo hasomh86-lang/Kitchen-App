@@ -119,7 +119,7 @@ function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onCl
   const [f, setF] = useState<Omit<Dish, 'id' | 'menuId' | 'updatedAt' | 'sortOrder'>>(() => dish ?? {
     categoryId: defaultCategory ?? categories[0]?.id ?? '',
     name: emptyL10n(), description: emptyL10n(), extraInfo: emptyL10n(), image: null, angleImages: [],
-    ingredients: [], sideDishes: [], nutrition: { calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0 },
+    ingredients: [], sideDishes: [], nutrition: { calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0 }, portions: [],
     suitableFor: [], coreComponents: [], tags: [], recommendedDishIds: [], isHidden: false, isFeatured: false,
   });
   const [busy, setBusy] = useState(false);

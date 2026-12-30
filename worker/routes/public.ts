@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { PublicMenuBundle } from '@shared/types';
 import type { AppContext } from '../env';
 import { sha256Hex } from '../lib/crypto';
-import { now, rowToCategory, rowToDish, rowToMenu } from '../lib/db';
+import { groupPortions, levelsOfMenu, now, portionsOfMenu, rowToCategory, rowToDish, rowToLevel, rowToMenu } from '../lib/db';
 
 export const pub = new Hono<AppContext>();
 
@@ -58,16 +58,23 @@ pub.get('/menu/:slug', async (c) => {
   const etag = `"${menu.contentUpdatedAt ?? '0'}"`;
   if (c.req.header('if-none-match') === etag) return new Response(null, { status: 304 });
 
-  const [cats, dishes] = await c.env.DB.batch([
+  const [cats, dishes, portions, levels] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT * FROM categories WHERE menu_id = ? AND is_hidden = 0 ORDER BY sort_order, created_at').bind(menu.id),
     c.env.DB.prepare('SELECT * FROM dishes WHERE menu_id = ? AND is_hidden = 0 ORDER BY sort_order, created_at').bind(menu.id),
+    portionsOfMenu(c.env.DB, menu.id),
+    levelsOfMenu(c.env.DB, menu.id),
   ]);
   const visibleCats = cats.results.map(rowToCategory);
   const catIds = new Set(visibleCats.map((x) => x.id));
+  const byDish = groupPortions(portions.results);
+  const visibleDishes = dishes.results.map((r: any) => rowToDish(r, byDish.get(r.id))).filter((d) => catIds.has(d.categoryId));
+  // Guests only get the levels they can actually choose: those a visible dish offers.
+  const offered = new Set(visibleDishes.flatMap((d) => d.portions.map((p) => p.levelId)));
   const bundle: PublicMenuBundle = {
     menu: { id: menu.id, slug: menu.slug, name: menu.name, settings: { ...menu.settings, openAccess: menu.settings.openAccess }, contentUpdatedAt: menu.contentUpdatedAt },
     categories: visibleCats,
-    dishes: dishes.results.map(rowToDish).filter((d) => catIds.has(d.categoryId)),
+    dishes: visibleDishes,
+    levels: levels.results.map(rowToLevel).filter((l) => offered.has(l.id)),
   };
   c.header('etag', etag);
   c.header('cache-control', 'private, no-cache');
