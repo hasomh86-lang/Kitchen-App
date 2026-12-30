@@ -76,7 +76,7 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
 }
 
 /* ------------------------------------ Modal -------------------------------- */
-export function Modal({ open, onClose, title, children, wide, footer }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+export function Modal({ open, onClose, title, children, wide, xwide, footer }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean; xwide?: boolean; footer?: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -87,7 +87,7 @@ export function Modal({ open, onClose, title, children, wide, footer }: { open: 
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-6 animate-fade" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal className={cx('flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-bg-2 text-fg shadow-2xl sm:rounded-2xl animate-rise', wide ? 'sm:max-w-4xl' : 'sm:max-w-lg')}>
+      <div role="dialog" aria-modal className={cx('flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-bg-2 text-fg shadow-2xl sm:rounded-2xl animate-rise', xwide ? 'sm:max-w-6xl' : wide ? 'sm:max-w-4xl' : 'sm:max-w-lg')}>
         {title && (
           <div className="flex items-center justify-between border-b border-line px-5 py-4">
             <h2 className="text-base font-semibold">{title}</h2>

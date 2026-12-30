@@ -1,24 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Category, Dish, L10n } from '@shared/types';
+import type { Category, Dish, L10n, PortionLevel } from '@shared/types';
 import { CORE_COMPONENTS, SUITABLE_FOR, TAG_PALETTE, emptyL10n } from '@shared/types';
 import { api, imgSrc } from '@/lib/api';
-import { useI18n } from '@/lib/i18n';
+import { countPortions, useI18n } from '@/lib/i18n';
+import { fromDraft, kcalRange, mergeBack, splitIntoPortions, toDraft, unnamedPortion, type PortionsDraft } from '@/lib/portions';
 import { useAiStatus, useCatalog, useInvalidate, useWorkingMenu } from '@/lib/staff';
 import { BilingualInput, ChipSelect, ImageField, L10nListEditor } from '@/components/forms';
 import { Grip, Plus, Sparkle } from '@/components/icons';
 import { Badge, Button, Confirm, Empty, Field, Input, Modal, Segmented, Switch, cx, useToast } from '@/components/ui';
+import { LevelsManager, PortionsEditor } from './Portions';
 import { PageHeader, StaffShell } from './StaffShell';
 
 export default function DishesPage() {
-  const { t, l } = useI18n();
+  const { t, l, lang } = useI18n();
   const { menu } = useWorkingMenu();
   const cat = useCatalog(menu?.id);
   const [editing, setEditing] = useState<Dish | 'new' | null>(null);
+  const [levelsOpen, setLevelsOpen] = useState(false);
   const [filterCat, setFilterCat] = useState<string>('all');
   const [q, setQ] = useState('');
   const [view, setView] = useState<'grid' | 'list'>('grid');
 
   const categories = cat.data?.categories ?? [];
+  const levels = useMemo(() => cat.data?.levels ?? [], [cat.data]);
   const dishes = useMemo(() => {
     const qq = q.trim().toLowerCase();
     return (cat.data?.dishes ?? [])
@@ -29,7 +33,12 @@ export default function DishesPage() {
   return (
     <StaffShell title={t('nav.dishes')}>
       <PageHeader title={t('nav.dishes')} sub={menu ? `${cat.data?.dishes.length ?? 0} · ${menu.name}` : undefined}
-        actions={<Button onClick={() => setEditing('new')} disabled={!categories.length}><Plus size={16} />{t('common.add')}</Button>} />
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setLevelsOpen(true)} disabled={!menu}>{t('portion.levels')}</Button>
+            <Button onClick={() => setEditing('new')} disabled={!categories.length}><Plus size={16} />{t('common.add')}</Button>
+          </>
+        } />
 
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <Input placeholder={t('common.search')} value={q} onChange={(e) => setQ(e.target.value)} className="h-10 max-w-xs" />
@@ -52,10 +61,11 @@ export default function DishesPage() {
                 {d.image ? <img src={imgSrc(d.image)} alt="" loading="lazy" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-fg-3">{t('common.image')}</div>}
                 {d.isHidden && <Badge className="absolute start-2 top-2">{t('common.hidden')}</Badge>}
                 {d.isFeatured && <Badge tone="gold" className="absolute end-2 top-2">★</Badge>}
+                {d.portions.length > 0 && <Badge className="absolute bottom-2 start-2 shadow-sm">{countPortions(d.portions.length, lang)}</Badge>}
               </div>
               <div className="p-3">
                 <div className="line-clamp-1 text-sm font-medium">{l(d.name)}</div>
-                <div className="mt-0.5 text-[11px] text-fg-3">{Math.round(d.nutrition.calories)} kcal · {l(categories.find((c) => c.id === d.categoryId)?.name)}</div>
+                <div className="mt-0.5 text-[11px] text-fg-3">{kcalRange(d, false)} kcal · {l(categories.find((c) => c.id === d.categoryId)?.name)}</div>
               </div>
             </button>
           ))}
@@ -65,16 +75,17 @@ export default function DishesPage() {
       )}
 
       {editing && menu && (
-        <DishEditor dish={editing === 'new' ? null : editing} categories={categories} allDishes={cat.data?.dishes ?? []} menuId={menu.id}
+        <DishEditor dish={editing === 'new' ? null : editing} categories={categories} allDishes={cat.data?.dishes ?? []} levels={levels} menuId={menu.id}
           defaultCategory={filterCat !== 'all' ? filterCat : categories[0]?.id} onClose={() => setEditing(null)} />
       )}
+      {menu && <LevelsManager open={levelsOpen} onClose={() => setLevelsOpen(false)} menuId={menu.id} levels={levels} dishes={cat.data?.dishes ?? []} />}
     </StaffShell>
   );
 }
 
 /* ------------------------- Sortable list (drag & drop) ---------------------- */
 function ListView({ dishes, categories, menuId, onEdit }: { dishes: Dish[]; categories: Category[]; menuId: string; onEdit: (d: Dish) => void }) {
-  const { l, t } = useI18n();
+  const { l, t, lang } = useI18n();
   const invalidate = useInvalidate();
   const toast = useToast();
   const [order, setOrder] = useState(dishes);
@@ -98,8 +109,9 @@ function ListView({ dishes, categories, menuId, onEdit }: { dishes: Dish[]; cate
           <div className="h-10 w-10 overflow-hidden rounded-lg bg-bg-3">{d.image && <img src={imgSrc(d.image)} alt="" className="h-full w-full object-cover" />}</div>
           <button onClick={() => onEdit(d)} className="min-w-0 flex-1 text-start">
             <div className="truncate text-sm font-medium">{l(d.name)}</div>
-            <div className="text-[11px] text-fg-3">{l(categories.find((c) => c.id === d.categoryId)?.name)} · {Math.round(d.nutrition.calories)} kcal</div>
+            <div className="text-[11px] text-fg-3">{l(categories.find((c) => c.id === d.categoryId)?.name)} · {kcalRange(d, false)} kcal</div>
           </button>
+          {d.portions.length > 0 && <Badge>{countPortions(d.portions.length, lang)}</Badge>}
           {d.isHidden && <Badge>{t('common.hidden')}</Badge>}
           {d.isFeatured && <Badge tone="gold">★</Badge>}
         </div>
@@ -109,8 +121,8 @@ function ListView({ dishes, categories, menuId, onEdit }: { dishes: Dish[]; cate
 }
 
 /* --------------------------------- Editor ---------------------------------- */
-function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onClose }: {
-  dish: Dish | null; categories: Category[]; allDishes: Dish[]; menuId: string; defaultCategory?: string; onClose: () => void;
+function DishEditor({ dish, categories, allDishes, levels, menuId, defaultCategory, onClose }: {
+  dish: Dish | null; categories: Category[]; allDishes: Dish[]; levels: PortionLevel[]; menuId: string; defaultCategory?: string; onClose: () => void;
 }) {
   const { t, l } = useI18n();
   const toast = useToast();
@@ -122,17 +134,27 @@ function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onCl
     ingredients: [], sideDishes: [], nutrition: { calories: 0, protein: 0, fat: 0, carbohydrates: 0, fiber: 0 }, portions: [],
     suitableFor: [], coreComponents: [], tags: [], recommendedDishIds: [], isHidden: false, isFeatured: false,
   });
+  // The dish's portions while they are edited; null while it has a single set of figures.
+  const [draft, setDraft] = useState<PortionsDraft | null>(() => (dish?.portions.length ? toDraft(dish.portions) : null));
   const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState<string | null>(null);
   const [del, setDel] = useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
+  const updateDraft = (change: (d: PortionsDraft) => PortionsDraft) => setDraft((d) => (d ? change(d) : d));
+  const backToOne = (key: string) => {
+    if (!draft) return;
+    setF((x) => ({ ...x, ...mergeBack(draft, key) }));
+    setDraft(null);
+  };
 
   const save = async () => {
     if (!f.name.en && !f.name.ar) return toast.push(t('common.name'), 'err');
+    if (draft && unnamedPortion(draft)) return toast.push(t('portion.needsName'), 'err');
     setBusy(true);
+    const body = { ...f, portions: draft ? fromDraft(draft) : [] };
     try {
-      if (dish) await api.patch(`/api/catalog/dishes/${dish.id}`, { ...f, expectedUpdatedAt: dish.updatedAt });
-      else await api.post(`/api/catalog/menus/${menuId}/dishes`, f);
+      if (dish) await api.patch(`/api/catalog/dishes/${dish.id}`, { ...body, expectedUpdatedAt: dish.updatedAt });
+      else await api.post(`/api/catalog/menus/${menuId}/dishes`, body);
       invalidate('catalog'); toast.push(t('common.saved')); onClose();
     } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
   };
@@ -166,7 +188,7 @@ function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onCl
   ].map((x) => (x.k === ('carbs' as any) ? { k: 'carbohydrates', label: x.label } : x)) as any;
 
   return (
-    <Modal open onClose={onClose} wide title={dish ? l(dish.name) : t('common.add')} footer={
+    <Modal open onClose={onClose} wide xwide={!!draft} title={dish ? l(dish.name) : t('common.add')} footer={
       <>
         {dish && <Button variant="danger" onClick={() => setDel(true)}>{t('common.delete')}</Button>}
         <div className="flex-1" />
@@ -174,7 +196,8 @@ function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onCl
         <Button onClick={save} loading={busy}>{t('common.save')}</Button>
       </>
     }>
-      <div className="grid gap-6 md:grid-cols-[300px_1fr]">
+      {/* With portions the content column holds a wide grid, so the two columns start on a wider screen. */}
+      <div className={cx('grid gap-6', draft ? 'lg:grid-cols-[300px_minmax(0,1fr)]' : 'md:grid-cols-[300px_minmax(0,1fr)]')}>
         {/* Left: media */}
         <div className="space-y-4">
           <ImageField value={f.image} onChange={(v) => set('image', v)} menuId={menuId} label={t('common.image')} aiPrompt={f.name.en || f.name.ar} />
@@ -203,30 +226,47 @@ function DishEditor({ dish, categories, allDishes, menuId, defaultCategory, onCl
         </div>
 
         {/* Right: content */}
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {ai.data?.enabled && (
             <Button type="button" size="sm" variant="gold" onClick={aiDescribe} loading={aiBusy === 'describe'}><Sparkle size={12} /> AI: fill name, description, ingredients & nutrition</Button>
           )}
           <BilingualInput label={t('common.name')} value={f.name} onChange={(v) => set('name', v)} />
           <BilingualInput label={t('common.description')} value={f.description} onChange={(v) => set('description', v)} multiline />
 
-          <div>
-            <div className="mb-1.5 text-xs font-medium tracking-wide text-fg-2">{t('menu.composition')}</div>
-            <div className="grid grid-cols-5 gap-2">
-              {nutri.map(({ k, label }: any) => (
-                <label key={k} className="block">
-                  <span className="mb-1 block text-[10px] uppercase tracking-wider text-fg-3">{label}</span>
-                  <input type="number" inputMode="decimal" min={0} value={f.nutrition[k as keyof Dish['nutrition']]} onChange={(e) => set('nutrition', { ...f.nutrition, [k]: Number(e.target.value) })} className="input h-10 px-2 text-center" />
-                </label>
-              ))}
-            </div>
-          </div>
+          {draft ? (
+            <PortionsEditor draft={draft} update={updateDraft} onLastRemoved={backToOne} levels={levels} menuId={menuId} />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-dashed border-line p-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium tracking-wide text-fg-2">{t('portion.title')}</div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-fg-3">{t('portion.splitHint')}</p>
+                </div>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setDraft(splitIntoPortions(f))}>{t('portion.split')}</Button>
+              </div>
+              <div>
+                <div className="mb-1.5 text-xs font-medium tracking-wide text-fg-2">{t('menu.composition')}</div>
+                <div className="grid grid-cols-5 gap-2">
+                  {nutri.map(({ k, label }: any) => (
+                    <label key={k} className="block">
+                      <span className="mb-1 block text-[10px] uppercase tracking-wider text-fg-3">{label}</span>
+                      <input type="number" inputMode="decimal" min={0} value={f.nutrition[k as keyof Dish['nutrition']]} onChange={(e) => set('nutrition', { ...f.nutrition, [k]: Number(e.target.value) })} className="input h-10 px-2 text-center" />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
 
           <ChipSelect label={t('menu.coreComponents')} options={CORE_COMPONENTS} value={f.coreComponents} onChange={(v) => set('coreComponents', v)} />
           <ChipSelect label={t('menu.suitableFor')} options={SUITABLE_FOR} value={f.suitableFor} onChange={(v) => set('suitableFor', v)} />
 
-          <L10nListEditor label={t('menu.ingredients')} value={f.ingredients} onChange={(v) => set('ingredients', v)} hint='"Chicken breast: 150g" — the amount after the colon is shown separately.' />
-          <L10nListEditor label={t('menu.sides')} value={f.sideDishes} onChange={(v) => set('sideDishes', v)} />
+          {!draft && (
+            <>
+              <L10nListEditor label={t('menu.ingredients')} value={f.ingredients} onChange={(v) => set('ingredients', v)} hint='"Chicken breast: 150g" — the amount after the colon is shown separately.' />
+              <L10nListEditor label={t('menu.sides')} value={f.sideDishes} onChange={(v) => set('sideDishes', v)} />
+            </>
+          )}
 
           <TagsEditor value={f.tags} onChange={(v) => set('tags', v)} />
 

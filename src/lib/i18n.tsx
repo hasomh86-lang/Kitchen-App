@@ -76,6 +76,10 @@ const STRINGS = {
   'menu.quick': { en: 'Menus', ar: 'القوائم' },
   'menu.under': { en: '<', ar: 'أقل من' },
   'menu.over': { en: '>', ar: 'أكثر من' },
+  'menu.portion': { en: 'Portion', ar: 'الحصة' },
+  'menu.yourPortion': { en: 'Your portion', ar: 'حصتك' },
+  'menu.noneAtPortion': { en: 'Nothing is offered at this portion here.', ar: 'ما فيه أطباق بهذي الحصة هنا.' },
+  'menu.showAllPortions': { en: 'Show all portions', ar: 'اعرض كل الحصص' },
 
   // device gate
   'gate.title': { en: 'Device access', ar: 'الدخول من جهاز مسجّل' },
@@ -146,6 +150,32 @@ const STRINGS = {
   'order.qty': { en: 'Qty', ar: 'الكمية' },
   'order.history': { en: 'History', ar: 'السجل' },
   'order.live': { en: 'Live', ar: 'مباشر' },
+  'order.pickPortion': { en: 'Choose a portion for every dish that has them.', ar: 'اختر الحصة لكل طبق له حصص.' },
+  'order.portionGone': { en: 'This portion is no longer on the dish.', ar: 'هذي الحصة ما عادت موجودة بالطبق.' },
+  'order.portionGonePick': { en: 'This portion is no longer on the dish. Choose one it has now, or leave it as ordered.', ar: 'هذي الحصة ما عادت موجودة بالطبق. اختر من الحصص الحالية، أو خلّها مثل ما انطلبت.' },
+
+  // portions (staff)
+  'portion.title': { en: 'Portions', ar: 'الحصص' },
+  'portion.one': { en: 'Portion', ar: 'حصة' },
+  'portion.splitHint': { en: 'Served in more than one size or calorie level? Keep it as one dish with several portions instead of copying it.', ar: 'الطبق ينقدّم بأكثر من حجم أو مستوى سعرات؟ خلّه طبق واحد بعدة حصص بدل ما تكرّره.' },
+  'portion.split': { en: 'Split into portions', ar: 'قسّمه إلى حصص' },
+  'portion.add': { en: 'Add portion', ar: 'أضف حصة' },
+  'portion.remove': { en: 'Remove this portion', ar: 'احذف هذي الحصة' },
+  'portion.chooseLevel': { en: 'Choose a level…', ar: 'اختر المستوى…' },
+  'portion.custom': { en: 'A name just for this dish', ar: 'اسم خاص لهذا الطبق' },
+  'portion.newLevel': { en: 'New level…', ar: 'مستوى جديد…' },
+  'portion.levels': { en: 'Portion levels', ar: 'مستويات الحصص' },
+  'portion.levelsHint': { en: 'Levels are shared by every dish on this menu — 350 kcal, 400 kcal, 500 kcal, or Small, Medium, Large. A guest picks one and the whole menu follows.', ar: 'المستويات مشتركة بين كل أطباق القائمة — مثل 350 سعرة و400 سعرة و500 سعرة، أو صغير ووسط وكبير. الضيف يختار مستواه والقائمة كلها تمشي عليه.' },
+  'portion.levelsEmpty': { en: 'No levels yet. Add the first one below.', ar: 'ما فيه مستويات بعد. أضف أول مستوى من تحت.' },
+  'portion.levelName': { en: 'Level name', ar: 'اسم المستوى' },
+  'portion.unused': { en: 'Not used', ar: 'مو مستخدم' },
+  'portion.deleteLevel': { en: 'Delete this level?', ar: 'تحذف هذا المستوى؟' },
+  'portion.deleteLevelBody': { en: 'Dishes keep the portion under the same name. It just stops being a level guests can pick for the whole menu.', ar: 'الأطباق تحتفظ بالحصة بنفس الاسم، بس ما عاد يكون مستوى يختاره الضيف للقائمة كلها.' },
+  'portion.needsName': { en: 'Every portion needs a level or a name.', ar: 'كل حصة لازم لها مستوى أو اسم.' },
+  'portion.amountHint': { en: 'Leave a quantity empty to list the item without one. Enter 0 if it is not in that portion.', ar: 'اترك الكمية فاضية لو تبي الصنف يظهر بدون كمية، واكتب 0 لو مو موجود في هذي الحصة.' },
+  'portion.unit': { en: 'Unit', ar: 'الوحدة' },
+  'portion.moveUp': { en: 'Move up', ar: 'ارفعه' },
+  'portion.moveDown': { en: 'Move down', ar: 'نزّله' },
 } satisfies Record<string, L10n>;
 
 export type StringKey = keyof typeof STRINGS;
@@ -200,6 +230,30 @@ export function useI18n(): I18n {
 export function splitAmount(s: string): { name: string; amount: string } {
   const m = /^(.*?):\s*([\d.,]+\s*(?:g|gm|gr|ml|kg|غ|جم|مل)?)\s*$/i.exec(s);
   return m ? { name: m[1].trim(), amount: m[2].trim() } : { name: s, amount: '' };
+}
+
+/** "3 portions" — Arabic counts need their own forms. */
+export function countPortions(n: number, lang: Lang): string {
+  if (lang === 'en') return n === 1 ? '1 portion' : `${n} portions`;
+  if (n === 1) return 'حصة وحدة';
+  if (n === 2) return 'حصتين';
+  return n <= 10 ? `${n} حصص` : `${n} حصة`;
+}
+
+/** "4 dishes". */
+export function countDishes(n: number, lang: Lang): string {
+  if (lang === 'en') return n === 1 ? '1 dish' : `${n} dishes`;
+  if (n === 1) return 'طبق واحد';
+  if (n === 2) return 'طبقين';
+  return n >= 3 && n <= 10 ? `${n} أطباق` : `${n} طبق`;
+}
+
+/** The dishes of a category that the chosen portion leaves out: "2 more dishes come in other portions". */
+export function dishesAtOtherPortions(n: number, lang: Lang): string {
+  if (lang === 'en') return n === 1 ? '1 more dish comes in other portions' : `${n} more dishes come in other portions`;
+  if (n === 1) return 'فيه طبق ثاني بحصص غير هذي';
+  if (n === 2) return 'فيه طبقين ثانيين بحصص غير هذي';
+  return n <= 10 ? `فيه ${n} أطباق ثانية بحصص غير هذي` : `فيه ${n} طبق ثاني بحصص غير هذي`;
 }
 
 export const fmtDate = (iso: string | null | undefined, lang: Lang, opts: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' }) =>
