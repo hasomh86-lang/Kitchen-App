@@ -384,26 +384,95 @@ catalog.post('/menus/:menuId/dishes/reorder', async (c) => {
   return c.json({ ok: true });
 });
 
-/** Bulk import (used by the migration script and the admin JSON import). */
+const IMPORT_ID = /^[\w-]{3,64}$/;
+
+/** Of the given ids, the ones another menu already uses (looked up in chunks: D1 caps bound parameters). */
+async function idsTakenElsewhere(db: D1Database, table: 'categories' | 'dishes' | 'portion_levels', menuId: string, ids: string[]): Promise<Set<string>> {
+  const taken = new Set<string>();
+  for (let i = 0; i < ids.length; i += 80) {
+    const chunk = ids.slice(i, i + 80);
+    const rows = await db.prepare(`SELECT id FROM ${table} WHERE menu_id != ? AND id IN (${chunk.map(() => '?').join(',')})`).bind(menuId, ...chunk).all<{ id: string }>();
+    for (const r of rows.results) taken.add(r.id);
+  }
+  return taken;
+}
+
+/**
+ * Bulk import (used by the migration script and the admin JSON import).
+ * Body: { categories?, dishes?, levels?, replace? }. Dishes may carry `portions`.
+ *
+ * Without `replace` this merges: rows are matched by id and updated in place, so
+ * whatever the payload does not mention (a category's other dishes, a dish's
+ * portions) is left alone. An id that belongs to another menu is never touched:
+ * the row gets a new id here, which is also how a menu is copied into another.
+ */
 catalog.post('/menus/:menuId/import', async (c) => {
   const menuId = c.req.param('menuId');
   const u = assertMenuAccess(c, menuId);
   if (u.role !== 'admin') throw new HTTPException(403, { message: 'Admin only' });
-  const b = await c.req.json<{ categories?: any[]; dishes?: any[]; replace?: boolean }>();
+  const b = await c.req.json<{ categories?: any[]; dishes?: any[]; levels?: any[]; replace?: boolean }>();
+  const list = (v: unknown, field: string): any[] => {
+    if (v === undefined || v === null) return [];
+    if (!Array.isArray(v) || v.some((x) => !x || typeof x !== 'object')) bad(`${field} must be a list of objects`);
+    return v;
+  };
+  const inCats = list(b.categories, 'categories');
+  const inDishes = list(b.dishes, 'dishes');
+  const inLevels = list(b.levels, 'levels');
+  const given = (rows: any[]) => rows.map((r) => r?.id).filter((id): id is string => typeof id === 'string' && IMPORT_ID.test(id));
+  const [takenCats, takenDishes, takenLevels] = await Promise.all([
+    idsTakenElsewhere(c.env.DB, 'categories', menuId, given(inCats)),
+    idsTakenElsewhere(c.env.DB, 'dishes', menuId, given(inDishes)),
+    idsTakenElsewhere(c.env.DB, 'portion_levels', menuId, given(inLevels)),
+  ]);
+  const idFor = (raw: unknown, taken: Set<string>, prefix: string) =>
+    typeof raw === 'string' && IMPORT_ID.test(raw) && !taken.has(raw) ? raw : randomId(prefix);
+
   const stmts: D1PreparedStatement[] = [];
   if (b.replace) {
-    stmts.push(c.env.DB.prepare('DELETE FROM dishes WHERE menu_id = ?').bind(menuId));
+    stmts.push(c.env.DB.prepare('DELETE FROM dishes WHERE menu_id = ?').bind(menuId)); // takes their portions along
     stmts.push(c.env.DB.prepare('DELETE FROM categories WHERE menu_id = ?').bind(menuId));
+    // Levels are only replaced when the payload defines them; an import that knows nothing about levels keeps yours.
+    if (b.levels !== undefined) stmts.push(c.env.DB.prepare('DELETE FROM portion_levels WHERE menu_id = ?').bind(menuId));
   }
-  const catIdMap = new Map<string, string>();
-  let ci = 0;
-  for (const cat of b.categories ?? []) {
-    const id = typeof cat.id === 'string' && /^[\w-]{3,64}$/.test(cat.id) ? cat.id : randomId('ct');
-    catIdMap.set(String(cat.id ?? id), id);
+
+  // Levels first: portions point at them.
+  const keptLevels = b.replace && b.levels !== undefined ? [] : await menuLevelIds(c.env.DB, menuId);
+  const levelIdMap = new Map<string, string>();
+  const newLevels: string[] = [];
+  let li = 0;
+  for (const lv of inLevels) {
+    const id = idFor(lv.id, takenLevels, 'lv');
+    if (lv.id !== undefined && lv.id !== null) levelIdMap.set(String(lv.id), id);
+    if (!keptLevels.includes(id)) newLevels.push(id);
     stmts.push(
       c.env.DB.prepare(
-        `INSERT OR REPLACE INTO categories (id, menu_id, name, description, image, is_hidden, sort_order, disclaimer_enabled, disclaimer_image, disclaimer_text)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO portion_levels (id, menu_id, label, sort_order) VALUES (?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order`,
+      ).bind(id, menuId, JSON.stringify(levelLabel(lv.label)), num(lv.sortOrder, 'sortOrder', ++li)),
+    );
+  }
+  const levelOrder = [...keptLevels, ...newLevels];
+  if (levelOrder.length > MAX_LEVELS_PER_MENU) bad(`A menu can have at most ${MAX_LEVELS_PER_MENU} portion levels`);
+
+  const catIdMap = new Map<string, string>();
+  const knownCats = new Set<string>();
+  if (!b.replace) {
+    const rows = await c.env.DB.prepare('SELECT id FROM categories WHERE menu_id = ?').bind(menuId).all<{ id: string }>();
+    for (const r of rows.results) knownCats.add(r.id);
+  }
+  let ci = 0;
+  for (const cat of inCats) {
+    const id = idFor(cat.id, takenCats, 'ct');
+    catIdMap.set(String(cat.id ?? id), id);
+    knownCats.add(id);
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO categories (id, menu_id, name, description, image, is_hidden, sort_order, disclaimer_enabled, disclaimer_image, disclaimer_text)
+         VALUES (?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, image = excluded.image, is_hidden = excluded.is_hidden,
+           sort_order = excluded.sort_order, disclaimer_enabled = excluded.disclaimer_enabled, disclaimer_image = excluded.disclaimer_image,
+           disclaimer_text = excluded.disclaimer_text`,
       ).bind(
         id, menuId, JSON.stringify(l10n(cat.name, 'name', 120)), JSON.stringify(l10n(cat.description, 'description', 1000)),
         imageRef(cat.image), bool(cat.isHidden) ? 1 : 0, num(cat.sortOrder, 'sortOrder', ++ci),
@@ -411,26 +480,58 @@ catalog.post('/menus/:menuId/import', async (c) => {
       ),
     );
   }
+
+  // A portion keeps its id only when it already belongs to the same dish.
+  const portionIdsByDish = new Map<string, Set<string>>();
+  if (!b.replace && inDishes.some((d) => d?.portions !== undefined)) {
+    const rows = await c.env.DB.prepare('SELECT id, dish_id FROM dish_portions WHERE menu_id = ?').bind(menuId).all<{ id: string; dish_id: string }>();
+    for (const r of rows.results) {
+      const set = portionIdsByDish.get(r.dish_id);
+      if (set) set.add(r.id); else portionIdsByDish.set(r.dish_id, new Set([r.id]));
+    }
+  }
+
+  // Dishes get their ids first, so "pairs well with" links survive an id that had to change.
+  const dishIds = inDishes.map((d) => idFor(d.id, takenDishes, 'ds'));
+  const dishIdMap = new Map<string, string>();
+  inDishes.forEach((d, i) => { if (typeof d.id === 'string') dishIdMap.set(d.id, dishIds[i]); });
+
   let di = 0;
-  for (const d of b.dishes ?? []) {
-    const categoryId = catIdMap.get(String(d.categoryId)) ?? d.categoryId;
-    if (!categoryId) continue;
-    const id = typeof d.id === 'string' && /^[\w-]{3,64}$/.test(d.id) ? d.id : randomId('ds');
-    const f = dishFields(d);
+  let dishCount = 0;
+  for (const [i, d] of inDishes.entries()) {
+    if (!d.categoryId) continue;
+    const categoryId = catIdMap.get(String(d.categoryId)) ?? String(d.categoryId);
+    if (!knownCats.has(categoryId)) bad(`dishes[${i}] points at a category that is not in this menu`);
+    const id = dishIds[i];
+    if (Array.isArray(d.recommendedDishIds)) d.recommendedDishIds = d.recommendedDishIds.map((x: unknown) => dishIdMap.get(String(x)) ?? x);
+    const portions = portionsIn(
+      Array.isArray(d.portions) ? d.portions.map((p: any) => (p?.levelId ? { ...p, levelId: levelIdMap.get(String(p.levelId)) ?? p.levelId } : p)) : d.portions,
+      levelOrder,
+      portionIdsByDish.get(id) ?? new Set(),
+    );
+    const f = withDefaultPortion(dishFields(d), portions ?? [], levelOrder);
     stmts.push(
       c.env.DB.prepare(
-        `INSERT OR REPLACE INTO dishes (id, menu_id, category_id, name, description, extra_info, image, angle_images, ingredients, side_dishes, nutrition,
+        `INSERT INTO dishes (id, menu_id, category_id, name, description, extra_info, image, angle_images, ingredients, side_dishes, nutrition,
            suitable_for, core_components, tags, recommended_dish_ids, is_hidden, is_featured, sort_order)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET category_id = excluded.category_id, name = excluded.name, description = excluded.description,
+           extra_info = excluded.extra_info, image = excluded.image, angle_images = excluded.angle_images, ingredients = excluded.ingredients,
+           side_dishes = excluded.side_dishes, nutrition = excluded.nutrition, suitable_for = excluded.suitable_for,
+           core_components = excluded.core_components, tags = excluded.tags, recommended_dish_ids = excluded.recommended_dish_ids,
+           is_hidden = excluded.is_hidden, is_featured = excluded.is_featured, sort_order = excluded.sort_order, updated_at = ?`,
       ).bind(
         id, menuId, categoryId, f.name, f.description, f.extra_info, f.image, f.angle_images, f.ingredients, f.side_dishes, f.nutrition,
-        f.suitable_for, f.core_components, f.tags, f.recommended_dish_ids, f.is_hidden, f.is_featured, num(d.sortOrder, 'sortOrder', ++di),
+        f.suitable_for, f.core_components, f.tags, f.recommended_dish_ids, f.is_hidden, f.is_featured, num(d.sortOrder, 'sortOrder', ++di), now(),
       ),
     );
+    if (portions) stmts.push(...portionStatements(c.env.DB, menuId, id, portions));
+    dishCount++;
   }
   // D1 batch limit safety: chunk.
   for (let i = 0; i < stmts.length; i += 50) await c.env.DB.batch(stmts.slice(i, i + 50));
   await touchMenu(c.env.DB, menuId);
-  await audit(c.env.DB, u.id, 'catalog.import', 'menu', menuId, { categories: b.categories?.length ?? 0, dishes: b.dishes?.length ?? 0 });
-  return c.json({ ok: true, categories: b.categories?.length ?? 0, dishes: b.dishes?.length ?? 0 });
+  const counts = { categories: inCats.length, dishes: dishCount, levels: inLevels.length };
+  await audit(c.env.DB, u.id, 'catalog.import', 'menu', menuId, counts);
+  return c.json({ ok: true, ...counts });
 });
