@@ -103,6 +103,7 @@ catalog.post('/menus/:menuId/levels/reorder', async (c) => {
   if (!Array.isArray(ids)) bad('ids must be a list');
   if (ids.length) await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE portion_levels SET sort_order=? WHERE id=? AND menu_id=?').bind(i + 1, String(id), menuId)));
   await touchMenu(c.env.DB, menuId);
+  await audit(c.env.DB, u.id, 'level.reorder', 'menu', menuId);
   return c.json({ ok: true });
 });
 
@@ -151,6 +152,7 @@ catalog.patch('/categories/:id', async (c) => {
     now(), id,
   ).run();
   await touchMenu(c.env.DB, cur.menu_id);
+  await audit(c.env.DB, u.id, 'category.update', 'category', id);
   const row = await c.env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(id).first();
   return c.json({ category: rowToCategory(row) });
 });
@@ -180,6 +182,7 @@ catalog.post('/menus/:menuId/categories/reorder', async (c) => {
   if (!Array.isArray(ids)) bad('ids must be a list');
   await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE categories SET sort_order=? WHERE id=? AND menu_id=?').bind(i + 1, id, menuId)));
   await touchMenu(c.env.DB, menuId);
+  await audit(c.env.DB, u.id, 'category.reorder', 'menu', menuId);
   return c.json({ ok: true });
 });
 
@@ -357,6 +360,7 @@ catalog.patch('/dishes/:id', async (c) => {
     ...(portions ? portionStatements(c.env.DB, cur.menuId, id, portions) : []),
   ]);
   await touchMenu(c.env.DB, cur.menuId);
+  await audit(c.env.DB, u.id, 'dish.update', 'dish', id, portions ? { portions: portions.length } : undefined);
   return c.json({ dish: await loadDish(c.env.DB, id) });
 });
 
@@ -381,6 +385,7 @@ catalog.post('/menus/:menuId/dishes/reorder', async (c) => {
   if (!Array.isArray(ids)) bad('ids must be a list');
   await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE dishes SET sort_order=? WHERE id=? AND menu_id=?').bind(i + 1, id, menuId)));
   await touchMenu(c.env.DB, menuId);
+  await audit(c.env.DB, u.id, 'dish.reorder', 'menu', menuId);
   return c.json({ ok: true });
 });
 

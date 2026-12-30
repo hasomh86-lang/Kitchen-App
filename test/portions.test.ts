@@ -381,3 +381,37 @@ describe('orders', () => {
     assert.equal(edited.body.order.items[0].quantity, 3);
   });
 });
+
+describe('the audit log', () => {
+  test('keeps a line for every change to the menu and to an order', async () => {
+    const m = await k.menu();
+    const small = await level(m, 'Small');
+    const large = await level(m, 'Large');
+    const d = await dish(m, { portions: [{ levelId: small.id, nutrition: kcal(300) }] });
+    await k.admin.ok('PATCH', `/api/catalog/dishes/${d.id}`, { name: { en: 'Roast chicken', ar: 'دجاج محمّر' } });
+    await k.admin.ok('PATCH', `/api/catalog/dishes/${d.id}`, { portions: [{ levelId: small.id, nutrition: kcal(300) }, { levelId: large.id, nutrition: kcal(500) }] });
+    await k.admin.ok('POST', `/api/catalog/menus/${m.id}/dishes/reorder`, { ids: [d.id] });
+    await k.admin.ok('POST', `/api/catalog/menus/${m.id}/levels/reorder`, { ids: [large.id, small.id] });
+    await k.admin.ok('PATCH', `/api/catalog/categories/${m.categoryId}`, { name: { en: 'Main dishes', ar: 'الأطباق الرئيسية' } });
+    await k.admin.ok('POST', `/api/catalog/menus/${m.id}/categories/reorder`, { ids: [m.categoryId] });
+    const butler = await k.staff('butler', [m.id]);
+    const made = await butler.post(`/api/orders/menus/${m.id}/orders`, { customerName: 'Majlis', items: [{ dishId: d.id, quantity: 1, portionId: d.portions[0].id }] });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const edited = await butler.patch(`/api/orders/orders/${made.body.order.id}`, { customerName: 'Garden majlis' });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+
+    const { entries } = await k.admin.ok('GET', '/api/admin/audit');
+    const of = (entityId: string): any[] => entries.filter((e: any) => e.entity_id === entityId).reverse();
+    assert.deepEqual(of(d.id).map((e) => e.action), ['dish.create', 'dish.update', 'dish.update']);
+    // An edit that replaces the portions says how many the dish has now.
+    assert.deepEqual(of(d.id).map((e) => e.detail), [null, null, '{"portions":2}']);
+    assert.deepEqual(of(m.categoryId).map((e) => e.action), ['category.create', 'category.update']);
+    assert.deepEqual(of(m.id).map((e) => e.action).filter((a) => a.endsWith('.reorder')), ['dish.reorder', 'level.reorder', 'category.reorder']);
+    assert.deepEqual(of(made.body.order.id).map((e) => e.action), ['order.create', 'order.update']);
+    // Each line names who did it.
+    const byButler = of(made.body.order.id).map((e) => e.email);
+    assert.equal(new Set(byButler).size, 1);
+    assert.match(byButler[0], /^butler/);
+    assert.equal(of(d.id)[0].email, 'owner@kitchen.test');
+  });
+});

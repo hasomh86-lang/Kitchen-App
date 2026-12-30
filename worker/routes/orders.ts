@@ -129,6 +129,7 @@ orders.patch('/orders/:id', async (c) => {
     b.internalNotes !== undefined ? str(b.internalNotes, 'internalNotes', { max: 2000 }) : cur.internal_notes,
     JSON.stringify(items), now(), id,
   ).run();
+  await audit(c.env.DB, u.id, 'order.update', 'order', id);
   const row = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
   return c.json({ order: rowToOrder(row, true) });
 });
